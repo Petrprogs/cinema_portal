@@ -11,6 +11,28 @@ services:
       - ./db.json:/app/db.json
       - ./app_state.json:/app/app_state.json
       - ./hls_output:/app/hls_output
-      # Локальное видео с хоста (read-only). В config.py: LOCAL_VIDEO_DIRS = ["/videos"]
-      - ./videos:/videos:ro
+      # Закачки htorrent видны порталу как локальные видео (только чтение).
+      # В config.py: LOCAL_VIDEO_DIRS = ["/videos"]
+      - torrent-data:/videos:ro
+    depends_on:
+      - htorrent
     restart: unless-stopped
+
+  # HTTP-to-BitTorrent gateway для Rutracker-стриминга (/tracker/process_item).
+  # Собирается из исходников ../htorrent (на сервере: склонировать рядом с cinema_portal).
+  # Пароль API задаётся переменной окружения, обязан совпадать с HTORRENT_PASSWORD в config.py.
+  htorrent:
+    build:
+      context: ../htorrent
+      dockerfile: Dockerfile
+    image: htorrent:local
+    container_name: htorrent
+    command: ["htorrent", "gateway", "-l", ":1337", "-s", "/data"]
+    environment:
+      - API_PASSWORD=${HTORRENT_API_PASSWORD:-changeme}
+    volumes:
+      - torrent-data:/data
+    restart: unless-stopped
+
+volumes:
+  torrent-data:

@@ -66,17 +66,27 @@ Flask-бэкенд для Forkplayer: поиск через Kinopoisk API, по�
 
 ## Docker (быстрое развёртывание)
 
-Требуется Python >=3.12 в образе (в `server.py` есть вложенные кавычки в f-строках, PEP 701) — в `Dockerfile` уже `python:3.12-slim` + ffmpeg.
+Требуется Python >=3.12 в образе (в `server.py` есть вложенные кавычки в f-строках, PEP 701) — в `Dockerfile` уже `python:3.12-slim` + ffmpeg + htorrent CLI.
+
+Compose поднимает **два сервиса**: `cinema_portal` (порт `5001`) и `htorrent` (gateway для Rutracker-стриминга, порт `1337` только внутри сети compose). Закачки htorrent лежат в общем volume `torrent-data`, который виден порталу как `/videos` — скачанное автоматически появляется в «Локальных видео».
 
 ```bash
+# На сервере: исходники рядом, как в разработке
+git clone http://192.168.1.245:3000/homelab/cinema_portal.git
+git clone https://github.com/Petrprogs/htorrent.git
+cd cinema_portal
 cp config.py.example config.py   # заполнить креды/ключи
 cp db.json.example db.json
-mkdir -p videos hls_output       # videos — локальные фильмы с хоста
-# В config.py для контейнера: LOCAL_VIDEO_DIRS = ["/videos"]
+mkdir -p hls_output
+# В config.py:
+#   LOCAL_VIDEO_DIRS = ["/videos"]
+#   HTORRENT_RADDR = "http://htorrent:1337/"
+#   HTORRENT_PASSWORD = "<придумать>"   # обязан совпадать с паролем ниже
+export HTORRENT_API_PASSWORD="<тот же пароль>"
 docker compose up --build -d
 curl "http://127.0.0.1:5001/?box_mac=test"
 ```
 
-- Порт: `5001`. Конфиг/данные (`config.py`, `db.json`, `app_state.json`, `hls_output/`) подмонтированы из корня проекта — персистентны, в git не коммитятся.
-- Без монтирования контейнер сам создаст `config.py`/`db.json` из примеров (для проверки, не для продакшена).
-- Остановка: `docker compose down`.
+- Конфиг/данные (`config.py`, `db.json`, `app_state.json`, `hls_output/`) подмонтированы из корня проекта — персистентны, в git не коммитятся.
+- Потоки Rutracker идут клиенту через `/stream_proxy` портала: внутренний адрес gateway и basic-auth наружу не торчат.
+- Остановка: `docker compose down`. Обновление: `git pull && docker compose up --build -d`.

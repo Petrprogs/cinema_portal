@@ -764,9 +764,17 @@ def handle_topic(topic_id: int):
         audio_tracks = "<br>".join(
             [item.replace("\n", "").strip() for item in audio_tracks]
         )
+    htorrent_raddr = getattr(config, "HTORRENT_RADDR", "http://localhost:1337/")
+    htorrent_user = getattr(config, "HTORRENT_USERNAME", "admin")
+    htorrent_pass = getattr(config, "HTORRENT_PASSWORD", "myapipassword")
     streams = subprocess.run(
-        f'API_PASSWORD="myapipassword" htorrent info -m="{magnet}"',
-        shell=True,
+        [
+            "htorrent", "info",
+            f"-m={magnet}",
+            f"-r={htorrent_raddr}",
+            f"-u={htorrent_user}",
+            f"-p={htorrent_pass}",
+        ],
         capture_output=True,
     ).stdout.decode()
     result = []
@@ -827,15 +835,15 @@ def handle_topic(topic_id: int):
         if item["name"].endswith(".srt"):
             continue
         description = f"{item['name']}<br>Видео: {video_codecs}<br>{audio_tracks}<br>Размер: {item['size_human']}\n"
+        # Поток отдаём через stream_proxy портала: клиенту не светим внутренний
+        # адрес gateway (htorrent:1337/localhost) и не требуем от него basic-auth.
+        proxied_url = f"{request.host_url}stream_proxy?url={quote_plus(item['url'])}"
         search_data["channels"].append(
             create_channel_item(
                 title=item["name"],
                 icon=url_for("resources", res="film.png", _external=True),
                 description=description,
-                stream_url=item["url"].replace(
-                    "localhost",
-                    request.host.split(":")[0] if ":" in request.host else request.host,
-                ),
+                stream_url=proxied_url,
             )
         )
     return jsonify(search_data)
@@ -983,6 +991,24 @@ def stream_proxy():
     }
     if request.headers.get("Range"):
         headers["Range"] = request.headers.get("Range")
+
+    # htorrent gateway требует basic-auth; клиент (ТВ) её не передаст,
+    # поэтому подставляем credentials на стороне портала.
+    try:
+        from urllib.parse import urlparse as _urlparse
+
+        _raddr_host = _urlparse(
+            getattr(config, "HTORRENT_RADDR", "http://localhost:1337/")
+        ).netloc
+        if _raddr_host and _urlparse(target_url).netloc == _raddr_host:
+            _user = getattr(config, "HTORRENT_USERNAME", "admin")
+            _pass = getattr(config, "HTORRENT_PASSWORD", "myapipassword")
+            headers["Authorization"] = (
+                "Basic "
+                + base64.b64encode(f"{_user}:{_pass}".encode()).decode()
+            )
+    except Exception as e:
+        print(f"htorrent auth header error: {e}")
 
     if "okcdn" in target_url:
         print(target_url.split("https://")[-1].split("/")[0])

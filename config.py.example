@@ -26,3 +26,9 @@ ENABLE_HTTP_PROXY_STREAMS = False
 ENABLE_RUTUBE = False
 
 ENABLE_VKVIDEO = False
+
+# htorrent gateway (Rutracker-стриминг через /tracker/process_item)
+# В Docker Compose gateway доступен как http://htorrent:1337/
+HTORRENT_RADDR = "http://htorrent:1337/"
+HTORRENT_USERNAME = "admin"
+HTORRENT_PASSWORD = "changeme"
