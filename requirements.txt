@@ -6,3 +6,4 @@ beautifulsoup4>=4.9
 lxml>=4.6
 curl_cffi
 yt-dlp
+camoufox[geoip]==0.5.5

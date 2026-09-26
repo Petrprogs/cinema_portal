@@ -53,6 +53,10 @@ class Rutracker:
         self.tracker_path = tracker_url
         self.request_time = 0
         self.session_cookies = {}
+        # Запоминаем креды для браузерного fallback (Cloudflare режет requests).
+        self._login_name = login
+        self._login_password = password
+        self._proxy_url = (proxies or {}).get("http") or (proxies or {}).get("https") or ""
         try:
             with open('rt_cookies.txt') as file:
                 lines = file.read().splitlines()
@@ -70,9 +74,35 @@ class Rutracker:
             connected = False
 
         if not connected:
-            cookies = self._login(login, password)
-            self.session_cookies = cookies.get_dict()
+            try:
+                cookies = self._login(login, password)
+            except Exception:
+                # Программный логин режет Cloudflare — идём через браузер.
+                cookies = self._browser_login()
+            self.session_cookies = cookies.get_dict() if hasattr(
+                cookies, "get_dict") else dict(cookies)
             self._save_cookies(self.session_cookies)
+
+    def _browser_login(self):
+        """Залогиниться через Camoufox, вернуть dict кук."""
+        from videobalancers import RutrackerBrowser
+        return RutrackerBrowser.ensure_logged_in(
+            self.tracker_path, self._login_name, self._login_password,
+            self._proxy_url)
+
+    def _browser_ask(self, url):
+        """Забрать страницу через браузер (с повторным логином при нужде)."""
+        from videobalancers import RutrackerBrowser
+        try:
+            RutrackerBrowser.ensure_logged_in(
+                self.tracker_path, self._login_name, self._login_password,
+                self._proxy_url)
+            return RutrackerBrowser.fetch(url)
+        except ConnectionError:
+            RutrackerBrowser.login(
+                self.tracker_path, self._login_name, self._login_password,
+                self._proxy_url)
+            return RutrackerBrowser.fetch(url)
 
     def _setup_logging(self, logging_mode):
         self.logger = logging.getLogger('rutracker')
@@ -123,6 +153,8 @@ class Rutracker:
         soup = BeautifulSoup(raw, 'html.parser')
 
         # How much pages have we got?
+        total_found = 0
+        pages = 1
         found = soup.find_all('p', {'class': 'med bold'})
         for tag in found:
             if 'Результатов поиска:' in tag.text:
@@ -148,13 +180,26 @@ class Rutracker:
             return search_results
 
         for page in range(2, pages + 1):
-            raw = self._ask_tracker('searchpage', search_id=search_id, page_no=page)
-            search_results += self._parse_table(raw)
+            raw = self._ask_tracker('searchpage', search=search_line, search_id=search_id, page_no=page)
+            parsed = self._parse_table(raw)
+            if not parsed:
+                # Транзиентно пустая страница (CF/сессия) — один ретрай.
+                self.logger.warning('empty page %s, retrying once', page)
+                raw = self._ask_tracker('searchpage', search=search_line, search_id=search_id, page_no=page)
+                parsed = self._parse_table(raw)
+            search_results += parsed
 
         if len(search_results) != total_found:
-            raise ValueError('{} results found, but {} returned'.format(str(total_found), str(len(search_results))))
+            # Частичная выдача лучше, чем ошибка на клиенте.
+            self.logger.warning('{} results found, but {} returned'.format(str(total_found), str(len(search_results))))
 
         return search_results
+
+    @staticmethod
+    def _to_int(text):
+        """Число из ячейки таблицы (терпит разделители тысяч: '3,583', '1 234')."""
+        cleaned = re.sub(r"[^\d-]", "", unicodedata.normalize("NFKD", text))
+        return int(cleaned) if cleaned not in ("", "-") else 0
 
     def _parse_table(self, raw):
         # In: Raw psearch page; Out: Array of search results
@@ -165,11 +210,11 @@ class Rutracker:
         try:
             boards = [i.text.strip('\n') for i in soup.findAll('td', {'class': 'row1 f-name-col'})]
             topics = [i.text.strip('\n') for i in soup.findAll('td', {'class': 'row4 med tLeft t-title-col tt'})]
-            links = [int(i.get('data-topic_id')) for i in soup.findAll('a', {'class': 'med tLink tt-text ts-text hl-tags bold'})]
+            links = [int(i.get('data-topic_id')) for i in soup.findAll('a', {'class': 'tLink'}) if i.get('data-topic_id')]
             sizes = [self._convert_size(i.text) for i in soup.findAll('td', {'class': 'row4 small nowrap tor-size'})]
             seeds = [i.text for i in soup.findAll('td', {'class': 'row4 nowrap'})]
-            leeches = [int(i.text) for i in soup.findAll('td', {'class': 'row4 leechmed bold'})]
-            downloads = [int(i.text) for i in soup.findAll('td', {'class': 'row4 small number-format'})]
+            leeches = [self._to_int(i.text) for i in soup.findAll('td', {'class': 'row4 leechmed bold'})]
+            downloads = [self._to_int(i.text) for i in soup.findAll('td', {'class': 'row4 small number-format'})]
             added = [int(i.get('data-ts_text')) for i in soup.findAll('td', {'class': 'row4 small nowrap'})]
         except Exception as e:
             raise e
@@ -251,7 +296,7 @@ class Rutracker:
             url = self.tracker_path + 'forum/tracker.php?nm={}'.format(search)
         elif mode == 'searchpage':
             page_no = int(page_no)
-            url = self.tracker_path + 'forum/tracker.php?search_id={}&start={}'.format(search_id, (page_no - 1) * 50)
+            url = self.tracker_path + 'forum/tracker.php?search_id={}&start={}&nm={}'.format(search_id, (page_no - 1) * 50, search)
         elif mode == 'viewtopic':
             url = self.tracker_path + 'forum/viewtopic.php?t={}'.format(topic_id)
         elif mode == 'downloadtorrent':
@@ -290,6 +335,13 @@ class Rutracker:
             if 'login-form-quick' in response.text:
                 raise ValueError('Looks like i\'m no longer logged in')
 
+            if 'challenge-platform' in response.text:
+                # Cloudflare режет requests — забираем страницу браузером.
+                html = self._browser_ask(url)
+                if mode == 'downloadtorrent':
+                    raise ValueError('torrent download via browser not supported')
+                return html
+
             if mode == 'downloadtorrent':
                 return response
             else:
@@ -310,6 +362,9 @@ class Rutracker:
 
             # Solve captcha
             if 'captcha' in post_response.text:
+                if not sys.stdin.isatty():
+                    # Headless (сервер/Docker): спросить не у кого — в браузерный fallback.
+                    raise ConnectionError('captcha required, use browser login')
                 soup = BeautifulSoup(post_response.text, 'html.parser')
                 # Search for captcha params
                 inputs = soup.findAll('input')
@@ -352,11 +407,22 @@ class Rutracker:
     def _test_connection(self):
         with requests.session() as session:
             session.cookies.update(self.session_cookies)
-            response = session.get(self.tracker_path + 'forum/index.php', proxies=self.proxies)
-            if response.status_code != 200:
-                print('Wrong reply during connection test')
-            if 'logged-in-username' in response.text:
-                self.logger.info('Login successful')
-                return True
+            try:
+                response = session.get(self.tracker_path + 'forum/index.php', proxies=self.proxies)
+            except Exception:
+                response = None
+            if response is not None and response.status_code == 200:
+                if 'challenge-platform' not in response.text and 'logged-in-username' in response.text:
+                    self.logger.info('Login successful')
+                    return True
+
+        # requests режет Cloudflare — проверяем сессию через браузер.
+        try:
+            html = self._browser_ask(self.tracker_path + 'forum/index.php')
+        except Exception:
+            return False
+        if 'logged-in-username' in html:
+            self.logger.info('Login successful (browser)')
+            return True
 
         return False

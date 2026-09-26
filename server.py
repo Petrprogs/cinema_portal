@@ -650,10 +650,13 @@ def serve_local_video():
 
 @app.route("/tracker/process_item", strict_slashes=False)
 def process_tracker_item():
-    if request.args.get("id"):
-        return handle_topic(request.args.get("id"))
-    elif request.args.get("kp_id"):
-        return handle_tracker_search(request.args.get("kp_id"))
+    try:
+        if request.args.get("id"):
+            return handle_topic(request.args.get("id"))
+        elif request.args.get("kp_id"):
+            return handle_tracker_search(request.args.get("kp_id"))
+    except (ConnectionError, ValueError) as e:
+        return jsonify({"notify": f"Rutracker недоступен: {e}", "cmd": "back();"}), 502
 
 
 def _make_tracker():

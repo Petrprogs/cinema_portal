@@ -92,17 +92,12 @@ curl "http://127.0.0.1:5001/?box_mac=test"
 - Потоки Rutracker идут клиенту через `/stream_proxy` портала: внутренний адрес gateway и basic-auth наружу не торчат.
 - Остановка: `docker compose down`. Обновление: `git pull && docker compose up --build -d`.
 
-### Rutracker и Cloudflare
+### Rutracker, Cloudflare и прокси
 
-Программный логин (`requests`) упирается в Cloudflare Managed Challenge — обойти его нельзя ни сменой зеркала, ни TLS-маскировкой (`curl_cffi` проверен, тоже режется). Поэтому сессия берётся из живого браузера:
+Rutracker сидит за Cloudflare Managed Challenge: обычные `requests` (и даже TLS-маскировка через `curl_cffi`) режутся на логине и поиске. Поэтому портал ходит на трекер через встроенный Camoufox-браузер (headless, `videobalancers/RutrackerBrowser.py`): челлендж проходится автоматически, дальше — один долгоживущий контекст на процесс.
 
-1. Залогиниться на Rutracker в обычном браузере (пройти challenge/капчу при необходимости).
-2. В DevTools (Application → Cookies) скопировать значения `cf_clearance` и всех `bb_*` кук.
-3. На сервере записать их в `rt_cookies.txt` построчно `name:value`:
-   ```
-   cf_clearance:xxxxx
-   bb_session:xxxxx
-   ```
-4. `docker compose restart cinema_portal`.
-
-При старте портал проверяет куки (`_test_connection`) и ходит с ними без логина. Куки периодически протухают — при ошибках Rutracker повторить процедуру. Запасной вариант на будущее — FlareSolverr-контейнер, пока не implemented.
+- Первый запрос к Rutracker после старта долгий (~30–60 с: запуск браузера + логин), дальше быстро (сессия переиспользуется).
+- `RUTRACKER_URL` (дефолт `https://rutracker.net/`), зеркало меняется в `config.py`.
+- Куки сессии кэшируются в `rt_cookies.txt` (формат `name:value`) — можно подсунуть вручную из живого браузера, тогда стартовый логин пропустится.
+- Важно: Rutracker может быть доступен только через прокси (IPv6-only выдача / блокировки). В compose уже есть `extra_hosts` для `host.docker.internal`, в `config.py`: `RUTRACKER_PROXY = "http://host.docker.internal:10808"`. Гео отпечатка браузера подстраивается под выходной IP прокси (`geoip`), иначе CF не пропускает.
+- Если трекер всё равно отваливается — эндпоинт вернёт `{"notify": ...}` вместо 500.

@@ -20,7 +20,13 @@ RUN HTORRENT_VERSION=v0.5.4 && \
 WORKDIR /app
 
 COPY requirements.txt .
-RUN pip install --no-cache-dir -r requirements.txt
+# Докачка аддона (uBO) иногда рвётся — ретраим, без manifest.json билд невалиден
+RUN pip install --no-cache-dir -r requirements.txt \
+    && python -m playwright install-deps firefox \
+    && for i in 1 2 3; do python -m camoufox fetch \
+        && test -f /root/.cache/camoufox/addons/UBO/manifest.json && break \
+        || sleep 10; done \
+    && test -f /root/.cache/camoufox/addons/UBO/manifest.json
 
 COPY server.py utils.py VideoBalancersApi.py config.py.example db.json.example ./
 COPY videobalancers/ ./videobalancers/
