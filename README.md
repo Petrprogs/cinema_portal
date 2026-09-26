@@ -73,7 +73,7 @@ Compose поднимает **два сервиса**: `cinema_portal` (порт 
 ```bash
 # На сервере: исходники рядом, как в разработке
 git clone http://192.168.1.245:3000/homelab/cinema_portal.git
-git clone https://github.com/Petrprogs/htorrent.git
+git clone http://192.168.1.245:3000/homelab/htorrent.git
 cd cinema_portal
 cp config.py.example config.py   # заполнить креды/ключи
 cp db.json.example db.json
