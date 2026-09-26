@@ -11,6 +11,9 @@ services:
       - ./db.json:/app/db.json
       - ./app_state.json:/app/app_state.json
       - ./hls_output:/app/hls_output
+      # Сессионные куки Rutracker (должны существовать на хосте: touch rt_cookies.txt).
+      # Программный логин режет Cloudflare — куки копируются из живого браузера.
+      - ./rt_cookies.txt:/app/rt_cookies.txt
       # Закачки htorrent видны порталу как локальные видео (только чтение).
       # В config.py: LOCAL_VIDEO_DIRS = ["/videos"]
       - torrent-data:/videos:ro

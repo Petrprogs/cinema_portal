@@ -57,8 +57,13 @@ class Rutracker:
             with open('rt_cookies.txt') as file:
                 lines = file.read().splitlines()
             for line in lines:
-                (key, value) = line.split(':')
-                self.session_cookies[key] = value
+                line = line.strip()
+                if not line or ':' not in line:
+                    continue
+                (key, value) = line.split(':', 1)
+                self.session_cookies[key.strip()] = value.strip()
+            if not self.session_cookies:
+                raise ValueError('empty cookies file')
             connected = self._test_connection()
         except:
             self.logger.warning('Error reading cookies from file')

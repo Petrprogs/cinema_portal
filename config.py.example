@@ -18,6 +18,11 @@ LOCAL_VIDEO_DIRS = [
 RUTRACKER_USERNAME = "username"
 RUTRACKER_PASSWORD = "strongpassword"
 RUTRACKER_PROXY = ""
+# Зеркало трекера (rutracker.org за Cloudflare-challenge, .net пока отдаёт GET без него)
+RUTRACKER_URL = "https://rutracker.net/"
+# Файл сессионных кук (rt_cookies.txt, формат "name:value" построчно).
+# Программный логин блокируется Cloudflare, поэтому куки берутся из живого
+# браузера: залогиниться на трекере, скопировать cf_clearance и bb_* куки.
 
 KINOPOISK_API_KEY = "api_key_here"
 

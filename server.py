@@ -656,6 +656,23 @@ def process_tracker_item():
         return handle_tracker_search(request.args.get("kp_id"))
 
 
+def _make_tracker():
+    """Создать Rutracker-клиент с настройками из config."""
+    tracker_url = getattr(config, "RUTRACKER_URL", "https://rutracker.net/")
+    if getattr(config, "RUTRACKER_PROXY", ""):
+        return RutrackerApi.Rutracker(
+            config.RUTRACKER_USERNAME,
+            config.RUTRACKER_PASSWORD,
+            tracker_url,
+            proxies={"http": config.RUTRACKER_PROXY, "https": config.RUTRACKER_PROXY},
+        )
+    return RutrackerApi.Rutracker(
+        config.RUTRACKER_USERNAME,
+        config.RUTRACKER_PASSWORD,
+        tracker_url,
+    )
+
+
 def handle_tracker_search(kp_id: int):
     def prioritize_hd_content(title):
         """Определение приоритета HD контента"""
@@ -683,19 +700,7 @@ def handle_tracker_search(kp_id: int):
         + "*"
     )
 
-    if config.RUTRACKER_PROXY:
-        tracker = RutrackerApi.Rutracker(
-            config.RUTRACKER_USERNAME,
-            config.RUTRACKER_PASSWORD,
-            "https://rutracker.org/",
-            proxies={"http": config.RUTRACKER_PROXY, "https": config.RUTRACKER_PROXY},
-        )
-    else:
-        tracker = RutrackerApi.Rutracker(
-            config.RUTRACKER_USERNAME,
-            config.RUTRACKER_PASSWORD,
-            "https://rutracker.org/",
-        )
+    tracker = _make_tracker()
     search_items = tracker.search(title)
     filtered_items = []
     for item in search_items:
@@ -732,19 +737,7 @@ def handle_tracker_search(kp_id: int):
 
 def handle_topic(topic_id: int):
     search_data = load_json("templates/search_result_page.json")
-    if config.RUTRACKER_PROXY:
-        tracker = RutrackerApi.Rutracker(
-            config.RUTRACKER_USERNAME,
-            config.RUTRACKER_PASSWORD,
-            "https://rutracker.org/",
-            proxies={"http": config.RUTRACKER_PROXY, "https": config.RUTRACKER_PROXY},
-        )
-    else:
-        tracker = RutrackerApi.Rutracker(
-            config.RUTRACKER_USERNAME,
-            config.RUTRACKER_PASSWORD,
-            "https://rutracker.org/",
-        )
+    tracker = _make_tracker()
     magnet = tracker.get_magnet_link(topic_id)
     description = tracker.get_info(topic_id)
     video_codecs = re.findall(r"(?:Формат\s+)?[Вв]идео\s*:\s*(.+)", description)

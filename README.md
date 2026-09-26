@@ -77,6 +77,7 @@ git clone http://192.168.1.245:3000/homelab/htorrent.git
 cd cinema_portal
 cp config.py.example config.py   # заполнить креды/ключи
 cp db.json.example db.json
+touch rt_cookies.txt app_state.json
 mkdir -p hls_output
 # В config.py:
 #   LOCAL_VIDEO_DIRS = ["/videos"]
@@ -90,3 +91,18 @@ curl "http://127.0.0.1:5001/?box_mac=test"
 - Конфиг/данные (`config.py`, `db.json`, `app_state.json`, `hls_output/`) подмонтированы из корня проекта — персистентны, в git не коммитятся.
 - Потоки Rutracker идут клиенту через `/stream_proxy` портала: внутренний адрес gateway и basic-auth наружу не торчат.
 - Остановка: `docker compose down`. Обновление: `git pull && docker compose up --build -d`.
+
+### Rutracker и Cloudflare
+
+Программный логин (`requests`) упирается в Cloudflare Managed Challenge — обойти его нельзя ни сменой зеркала, ни TLS-маскировкой (`curl_cffi` проверен, тоже режется). Поэтому сессия берётся из живого браузера:
+
+1. Залогиниться на Rutracker в обычном браузере (пройти challenge/капчу при необходимости).
+2. В DevTools (Application → Cookies) скопировать значения `cf_clearance` и всех `bb_*` кук.
+3. На сервере записать их в `rt_cookies.txt` построчно `name:value`:
+   ```
+   cf_clearance:xxxxx
+   bb_session:xxxxx
+   ```
+4. `docker compose restart cinema_portal`.
+
+При старте портал проверяет куки (`_test_connection`) и ходит с ними без логина. Куки периодически протухают — при ошибках Rutracker повторить процедуру. Запасной вариант на будущее — FlareSolverr-контейнер, пока не implemented.
