@@ -17,6 +17,12 @@ services:
     depends_on:
       - htorrent
     restart: unless-stopped
+    # Если RUTRACKER_PROXY крутится на этом же хосте (bare-metal, не в compose):
+    # вариант 1 — в config.py указать LAN-IP сервера (проще всего):
+    #   RUTRACKER_PROXY = "http://user:pass@192.168.1.245:3120"
+    # вариант 2 — раскомментировать ниже и обращаться как host.docker.internal:3120
+    #extra_hosts:
+    #  - "host.docker.internal:host-gateway"
 
   # HTTP-to-BitTorrent gateway для Rutracker-стриминга (/tracker/process_item).
   # Собирается из исходников ../htorrent (на сервере: склонировать рядом с cinema_portal).
