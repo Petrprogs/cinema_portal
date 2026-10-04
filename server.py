@@ -1,5 +1,6 @@
 import atexit
 import base64
+import hashlib
 import mimetypes
 import os
 from pathlib import Path
@@ -50,6 +51,9 @@ app_state = {
     "balancers_api": None,
     "kp_id_to_title": {},
     "kp_id_to_title_rus": {},
+    # id -> htorrent streamURL. Только в памяти: ссылки htorrent нельзя
+    # передавать в query (двойное кодирование/декодирование их ломает).
+    "htorrent_streams": {},
 }
 
 
@@ -879,15 +883,19 @@ def handle_topic(topic_id: int):
         if item["name"].endswith(".srt"):
             continue
         description = f"{item['name']}<br>Видео: {video_codecs}<br>{audio_tracks}<br>Размер: {item['size_human']}\n"
-        # Поток отдаём через stream_proxy портала: клиенту не светим внутренний
-        # адрес gateway (htorrent:1337/localhost) и не требуем от него basic-auth.
-        proxied_url = f"{request.host_url}stream_proxy?url={quote_plus(item['url'])}"
+        # Поток отдаём через htorrent_stream по id: ссылку gateway нельзя
+        # передавать в query (двойное декодирование ломает magnet).
+        streams = app_state.setdefault("htorrent_streams", {})
+        if len(streams) > 500:
+            streams.clear()
+        hid = hashlib.md5(item["url"].encode()).hexdigest()[:12]
+        streams[hid] = item["url"]
         search_data["channels"].append(
             create_channel_item(
                 title=item["name"],
                 icon=url_for("resources", res="film.png", _external=True),
                 description=description,
-                stream_url=proxied_url,
+                stream_url=f"{request.host_url}htorrent_stream?id={hid}",
             )
         )
     return jsonify(search_data)
@@ -1025,6 +1033,26 @@ def stream_proxy():
     if not target_url.startswith(("http://", "https://")):
         return "Invalid url", 400
 
+    return _proxy_fetch(target_url)
+
+
+@app.route("/htorrent_stream/", strict_slashes=False)
+@auth_required
+def htorrent_stream():
+    """Проксирование потока htorrent по id из app_state.
+
+    Ссылки gateway уже url-encoded и ломаются при передаче через query
+    (двойное декодирование) — поэтому клиент получает только id.
+    """
+    hid = request.args.get("id")
+    streams = app_state.get("htorrent_streams", {})
+    target_url = streams.get(hid) if hid else None
+    if not target_url:
+        return jsonify({"notify": "Ссылка устарела, выберите файл заново", "cmd": "back();"}), 404
+    return _proxy_fetch(target_url)
+
+
+def _proxy_fetch(target_url):
     headers = {
         "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
         "Accept-Language": "en-us,en;q=0.5",
