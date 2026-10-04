@@ -57,6 +57,7 @@ class Rutracker:
         self._login_name = login
         self._login_password = password
         self._proxy_url = (proxies or {}).get("http") or (proxies or {}).get("https") or ""
+        have_file = os.path.isfile('rt_cookies.txt') and os.path.getsize('rt_cookies.txt') > 0
         try:
             with open('rt_cookies.txt') as file:
                 lines = file.read().splitlines()
@@ -69,8 +70,9 @@ class Rutracker:
             if not self.session_cookies:
                 raise ValueError('empty cookies file')
             connected = self._test_connection()
-        except:
-            self.logger.warning('Error reading cookies from file')
+        except Exception as e:
+            if have_file:
+                self.logger.warning('Error reading cookies from file: %s', e)
             connected = False
 
         if not connected:

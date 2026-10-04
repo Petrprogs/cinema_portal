@@ -87,6 +87,8 @@ def load_app_state():
         return False
     try:
         if os.path.exists("app_state.json"):
+            if os.path.getsize("app_state.json") == 0:
+                return False  # свежий touch, состояние пустое — это нормально
             with open("app_state.json", "r", encoding="utf-8") as f:
                 saved_state = json.load(f)
 
