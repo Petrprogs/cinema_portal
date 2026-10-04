@@ -657,6 +657,42 @@ def process_tracker_item():
             return handle_tracker_search(request.args.get("kp_id"))
     except (ConnectionError, ValueError) as e:
         return jsonify({"notify": f"Rutracker недоступен: {e}", "cmd": "back();"}), 502
+    except Exception as e:
+        print(f"tracker error: {e}")
+        return jsonify({"notify": "Ошибка Rutracker, попробуйте позже", "cmd": "back();"}), 502
+
+
+def resolve_titles(kp_id):
+    """(en_title, rus_title) из кэша /search или напрямую из Kinopoisk API.
+
+    Маппинг в app_state переживает не всё (прямые заходы, закладки, другой
+    клиент) — без fallback любой провайдер падал с AttributeError на None.
+    Найденное кэшируется обратно в app_state.
+    """
+    key = str(kp_id)
+    en = app_state.get("kp_id_to_title", {}).get(key)
+    rus = app_state.get("kp_id_to_title_rus", {}).get(key)
+    if en or rus:
+        return en, rus
+    try:
+        data = VideoBalancersApi.VideoBalancersApi().get_by_id(key)
+    except Exception as e:
+        print(f"kinopoisk lookup failed for {key}: {e}")
+        return None, None
+    if not data:
+        return None, None
+    year = data.get("year") or ""
+    en = (f"{data.get('nameOriginal') or ''} {year}".strip() or None)
+    rus = (f"{data.get('nameRu') or ''} {year}".strip() or None)
+    if en:
+        app_state.setdefault("kp_id_to_title", {})[key] = en
+    if rus:
+        app_state.setdefault("kp_id_to_title_rus", {})[key] = rus
+    try:
+        save_app_state()
+    except Exception as e:
+        print(f"save_app_state failed: {e}")
+    return en, rus
 
 
 def _make_tracker():
@@ -695,9 +731,11 @@ def handle_tracker_search(kp_id: int):
         return 0
 
     search_data = load_json("templates/search_result_page.json")
+    en_title, _ = resolve_titles(kp_id)
+    if not en_title:
+        return jsonify({"notify": "Не нашёл название: обновите поиск", "cmd": "back();"}), 404
     title = (
-        app_state.get("kp_id_to_title", {})
-        .get(str(kp_id))
+        en_title
         .replace(")", "")
         .replace("(", "")[:-1]
         + "*"
@@ -1052,9 +1090,11 @@ def stream_proxy():
 
 def handle_filmach_search(kp_id):
     search_data = load_json("templates/search_result_page.json")
+    _, rus_title = resolve_titles(kp_id)
+    if not rus_title:
+        return jsonify({"notify": "Не нашёл название: обновите поиск", "cmd": "back();"}), 404
     title = (
-        app_state.get("kp_id_to_title_rus", {})
-        .get(str(kp_id))
+        rus_title
         .replace(")", "")
         .replace("(", "")
     )
@@ -1085,9 +1125,11 @@ def process_vkvideo_item():
 
 def handle_vkvideo_search(kp_id):
     search_data = load_json("templates/search_result_page.json")
+    _, rus_title = resolve_titles(kp_id)
+    if not rus_title:
+        return jsonify({"notify": "Не нашёл название: обновите поиск", "cmd": "back();"}), 404
     title = (
-        app_state.get("kp_id_to_title_rus", {})
-        .get(str(kp_id))
+        rus_title
         .replace(")", "")
         .replace("(", "")
     )

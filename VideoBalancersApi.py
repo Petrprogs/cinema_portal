@@ -20,6 +20,14 @@ class VideoBalancersApi():
             f"https://kinopoiskapiunofficial.tech/api/v2.1/films/search-by-keyword", params=data, headers=headers)
         return response.json() if response.status_code == 200 else []
 
+    def get_by_id(self, kp_id) -> dict:
+        """Карточка фильма по Kinopoisk ID (fallback, когда нет кэша из /search)."""
+        headers = {"X-API-KEY": config.KINOPOISK_API_KEY}
+        response = requests.get(
+            f"https://kinopoiskapiunofficial.tech/api/v2.2/films/{kp_id}",
+            headers=headers, timeout=20)
+        return response.json() if response.status_code == 200 else {}
+
     def get_providers(self, search_data):
         result = []
 
