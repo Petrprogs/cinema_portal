@@ -55,6 +55,10 @@ app_state = {
 
 def save_app_state():
     """Save app_state to disk"""
+    if os.path.isdir("app_state.json"):
+        print("WARNING: app_state.json is a directory (stale docker mount?), "
+              "state will not persist. Remove it on host and recreate as file.")
+        return
     try:
         state_to_save = {
             "data": app_state.get("data", {}),
@@ -77,6 +81,10 @@ def save_app_state():
 
 def load_app_state():
     """Load app_state from disk"""
+    if os.path.isdir("app_state.json"):
+        print("WARNING: app_state.json is a directory (stale docker mount?), "
+              "starting with empty state. Remove it on host and recreate as file.")
+        return False
     try:
         if os.path.exists("app_state.json"):
             with open("app_state.json", "r", encoding="utf-8") as f:
