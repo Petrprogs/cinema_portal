@@ -38,6 +38,10 @@ services:
     image: htorrent:local
     container_name: htorrent
     command: ["htorrent", "gateway", "-l", ":1337", "-s", "/data"]
+    # Порт только для диагностики с хоста (curl 127.0.0.1:1337), в LAN не светим.
+    # Весь клиентский трафик идёт через портал :5001.
+    ports:
+      - "127.0.0.1:1337:1337"
     environment:
       - API_PASSWORD=${HTORRENT_API_PASSWORD:-changeme}
     volumes:
