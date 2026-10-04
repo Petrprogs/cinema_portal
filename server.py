@@ -1037,11 +1037,12 @@ def stream_proxy():
 
 
 @app.route("/htorrent_stream/", strict_slashes=False)
-@auth_required
 def htorrent_stream():
     """Проксирование потока htorrent по id из app_state.
 
-    Ссылки gateway уже url-encoded и ломаются при передаче через query
+    Без auth (как stream_proxy): плеер запрашивает поток без box_mac,
+    id и так неугодаем, gateway-credentials остаются на сервере.
+    Ссылки htorrent уже url-encoded и ломаются при передаче через query
     (двойное декодирование) — поэтому клиент получает только id.
     """
     hid = request.args.get("id")
