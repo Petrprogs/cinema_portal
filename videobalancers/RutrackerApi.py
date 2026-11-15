@@ -313,41 +313,47 @@ class Rutracker:
         # Apply cookies and get
         errors = 0
         status_code = 0
+        response = None
         while status_code != 200:
             try:
                 with requests.session() as session:
                     session.cookies.update(self.session_cookies)
                     self.request_time = time.time()
-                    response = session.get(url, proxies=self.proxies)
+                    response = session.get(url, proxies=self.proxies, timeout=30)
                     status_code = response.status_code
                     self.logger.debug(':'.join((str(status_code), url)))
-            except:
+            except Exception:
                 errors += 1
                 self.logger.exception('Exception during request: {}'.format(sys.exc_info()))
                 status_code = 0
-            finally:
-                if errors >= 2:
-                    raise ValueError('Errors during requests')
-
+                response = None
             if status_code != 200:
                 errors += 1
-            if errors >= 2:
-                raise ValueError('Wrong replies')
+            if errors >= 3:
+                break
+            if response is not None and status_code != 200:
+                time.sleep(2)  # CF/прокси отдали не 200 — дадим им секунду
 
-            if 'login-form-quick' in response.text:
-                raise ValueError('Looks like i\'m no longer logged in')
-
-            if 'challenge-platform' in response.text:
-                # Cloudflare режет requests — забираем страницу браузером.
-                html = self._browser_ask(url)
-                if mode == 'downloadtorrent':
-                    raise ValueError('torrent download via browser not supported')
-                return html
-
+        if status_code != 200 or response is None:
+            # requests не справился (CF, прокси, сеть) — браузер проходит челлендж.
+            self.logger.warning('requests failed (%s) for %s, trying browser', status_code, url)
             if mode == 'downloadtorrent':
-                return response
-            else:
-                return response.text
+                raise ValueError('torrent download via browser not supported')
+            return self._browser_ask(url)
+
+        if 'login-form-quick' in response.text:
+            raise ValueError('Looks like i\'m no longer logged in')
+
+        if 'challenge-platform' in response.text:
+            # Cloudflare режет requests — забираем страницу браузером.
+            if mode == 'downloadtorrent':
+                raise ValueError('torrent download via browser not supported')
+            return self._browser_ask(url)
+
+        if mode == 'downloadtorrent':
+            return response
+        else:
+            return response.text
 
     def _login(self, login_username, login_password):
         url = self.tracker_path + 'forum/login.php'
