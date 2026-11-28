@@ -34,6 +34,7 @@ from flask_cors import CORS
 import VideoBalancersApi
 from utils import *
 from videobalancers import (
+    AllohaBrowser,
     FilmachRutube,
     FilmachTvApi,
     HdRezkaApi,
@@ -1181,23 +1182,28 @@ def _convert_image_cached(url):
 
 
 def _is_filmach_cdn(url):
-    """CDN filmach.tv (Collaps) проверяет UA/TLS-отпечаток и отдаёт 410."""
+    """CDN Filmach/Alloha проверяет UA/TLS-отпечаток и отдаёт 403/410."""
     try:
         from urllib.parse import urlparse
 
         host = (urlparse(url).hostname or "").lower()
     except Exception:
         return False
-    return host == "interkh.com" or host.endswith(".interkh.com")
+    domains = ("interkh.com", "userplay.live", "play-revers.live", "stravers.live")
+    return any(host == domain or host.endswith(f".{domain}") for domain in domains)
 
 
 def _filmach_cdn_get(url, range_header=None):
-    """Запрос к CDN Filmach через curl_cffi с браузерным TLS-отпечатком."""
+    """Запрос к CDN Filmach/Alloha через curl_cffi с браузерным TLS-отпечатком."""
     session = getattr(_proxy_threadlocal, "session", None)
     if session is None:
         session = curl_cffi.Session(impersonate="chrome131")
         _proxy_threadlocal.session = session
-    headers = {"Referer": "https://filmach.tv/"}
+    if "interkh.com" in url:
+        referer = "https://filmach.tv/"
+    else:
+        referer = "https://player.filmach.tv/"
+    headers = {"Referer": referer, "Origin": referer.rstrip("/")}
     if range_header:
         headers["Range"] = range_header
     return session.get(url, headers=headers, stream=True, timeout=(5, 30))
@@ -1368,7 +1374,10 @@ def process_filmachtv_item():
     if not kp_id:
         return jsonify({"notify": "Не указан Kinopoisk ID", "cmd": "back();"}), 400
     return handle_filmachtv(
-        kp_id, request.args.get("season"), request.args.get("episode")
+        kp_id,
+        request.args.get("season"),
+        request.args.get("episode"),
+        player=request.args.get("player"),
     )
 
 
@@ -1385,12 +1394,14 @@ def filmachtv_stream():
     return _proxy_fetch(master_url, hls_filter=hls_filter)
 
 
-def _filmachtv_item_url(kp_id, season=None, episode=None):
+def _filmachtv_item_url(kp_id, season=None, episode=None, player=None):
     url = f"{request.host_url}filmachtv/process_item?kp_id={quote_plus(str(kp_id))}"
     if season:
         url += f"&season={quote_plus(str(season))}"
     if episode:
         url += f"&episode={quote_plus(str(episode))}"
+    if player:
+        url += f"&player={quote_plus(str(player))}"
     return url
 
 
@@ -1418,27 +1429,173 @@ def _filmachtv_season_number(season_item):
         return 0
 
 
-def handle_filmachtv(kp_id, season=None, episode=None):
-    response_template = load_json("templates/search_result_page.json")
-    client = FilmachTvApi.FilmachTvApi()
+def _alloha_quality_label(value):
+    text = str(value)
+    return f"{text}p" if text.isdigit() else text
+
+
+def handle_filmachtv_alloha(
+    client, kp_id, season, episode, response_template, item=None
+):
+    """Фоллбек через Alloha: сезоны из fileList, поток — из headless-плеера."""
     try:
-        playback = client.get_playback(kp_id, season, episode)
+        data = client.get_alloha_data(kp_id, season, episode)
     except Exception as e:
         response_template.update(
-            {"notify": f"Ошибка Filmach.tv: {e}", "cmd": "back();"}
+            {"notify": f"Ошибка Alloha: {e}", "cmd": "back();"}
         )
         return jsonify(response_template)
 
-    if not playback:
+    if not data:
         response_template.update(
             {"notify": "Filmach.tv не нашёл этот фильм", "cmd": "back();"}
         )
         return jsonify(response_template)
-    if playback.get("error"):
+    if data.get("error"):
         response_template.update(
-            {"notify": playback["error"], "cmd": "back();"}
+            {"notify": data["error"], "cmd": "back();"}
         )
         return jsonify(response_template)
+
+    item = item or data.get("item") or {}
+    file_list = data.get("file_list") or {}
+    poster = _filmachtv_poster(item)
+    title = item.get("title") or f"Кинопоиск {kp_id}"
+    description = (
+        f'<img style="float: left; padding-right: 15px" src="{poster}"><br>'
+        f"{title}<br>Источник: Alloha"
+    )
+
+    if item.get("type") == "serial":
+        seasons = FilmachTvApi.alloha_seasons(file_list)
+        if not season:
+            if not seasons:
+                response_template.update(
+                    {"notify": "Сезоны Alloha не найдены", "cmd": "back();"}
+                )
+                return jsonify(response_template)
+            for season_number in sorted(seasons):
+                response_template["channels"].append(
+                    create_channel_item(
+                        title=(
+                            f"Сезон {season_number} "
+                            f"({len(seasons[season_number])} сер.)"
+                        ),
+                        icon=url_for("resources", res="film.png", _external=True),
+                        description=description,
+                        playlist_url=_filmachtv_item_url(
+                            kp_id, season=season_number, player="alloha"
+                        ),
+                    )
+                )
+            return jsonify(response_template)
+
+        try:
+            season_number = int(season)
+        except (TypeError, ValueError):
+            season_number = None
+        if not episode:
+            episodes = seasons.get(season_number) or []
+            if not episodes:
+                response_template.update(
+                    {"notify": "Сезон Alloha не найден", "cmd": "back();"}
+                )
+                return jsonify(response_template)
+            for episode_number in episodes:
+                response_template["channels"].append(
+                    create_channel_item(
+                        title=f"Серия {episode_number}",
+                        icon=url_for("resources", res="film.png", _external=True),
+                        description=description,
+                        playlist_url=_filmachtv_item_url(
+                            kp_id,
+                            season=season,
+                            episode=episode_number,
+                            player="alloha",
+                        ),
+                    )
+                )
+            return jsonify(response_template)
+
+    try:
+        payload = AllohaBrowser.resolve(data["url"])
+    except Exception as e:
+        response_template.update(
+            {"notify": f"Alloha не отдал поток: {e}", "cmd": "back();"}
+        )
+        return jsonify(response_template)
+
+    sources = payload.get("hlsSource") or []
+    if not sources:
+        response_template.update(
+            {"notify": "Alloha не вернул HLS-поток", "cmd": "back();"}
+        )
+        return jsonify(response_template)
+
+    subtitles = [
+        [
+            track.get("label") or "Субтитры",
+            maybe_proxy_stream_url(track["src"]),
+        ]
+        for track in payload.get("tracks") or []
+        if track.get("kind") == "captions" and track.get("src")
+    ]
+
+    seen_urls = set()
+    for source in sources:
+        audio_label = source.get("label") or "Аудио"
+        qualities = source.get("quality") or {}
+
+        def quality_number(item):
+            match = re.search(r"\d+", str(item[0]))
+            return int(match.group()) if match else 0
+
+        for quality, stream_url in sorted(
+            qualities.items(), key=quality_number, reverse=True
+        ):
+            if not stream_url or stream_url in seen_urls:
+                continue
+            seen_urls.add(stream_url)
+            response_template["channels"].append(
+                create_channel_item(
+                    title=(
+                        f"{title} — {audio_label} — "
+                        f"{_alloha_quality_label(quality)}"
+                    ),
+                    icon=url_for("resources", res="film.png", _external=True),
+                    description=description,
+                    stream_url=maybe_proxy_stream_url(stream_url),
+                    subtitles=subtitles or None,
+                )
+            )
+
+    if not seen_urls:
+        response_template.update(
+            {"notify": "Alloha не вернул доступных качеств", "cmd": "back();"}
+        )
+    return jsonify(response_template)
+
+
+def handle_filmachtv(kp_id, season=None, episode=None, player=None):
+    response_template = load_json("templates/search_result_page.json")
+    client = FilmachTvApi.FilmachTvApi()
+    playback = None
+    if player != "alloha":
+        try:
+            playback = client.get_playback(kp_id, season, episode)
+        except Exception as e:
+            print(f"filmachtv collaps error: {e}")
+
+    if not playback or playback.get("error"):
+        # Collaps недоступен — пробуем Alloha.
+        return handle_filmachtv_alloha(
+            client,
+            kp_id,
+            season,
+            episode,
+            response_template,
+            item=(playback or {}).get("item"),
+        )
 
     item = playback.get("item") or {}
     playlist = playback.get("playlist") or {}

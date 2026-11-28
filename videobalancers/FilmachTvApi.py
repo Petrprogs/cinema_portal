@@ -65,11 +65,17 @@ class FilmachTvApi:
         )
         return data.get("players", []) if isinstance(data, dict) else []
 
-    def get_collaps_url(self, kp_id):
+    def get_player_url(self, kp_id, player_id):
         for player in self.get_players(kp_id):
-            if player.get("id") == "collaps" and player.get("url"):
+            if player.get("id") == player_id and player.get("url"):
                 return player["url"]
         return None
+
+    def get_collaps_url(self, kp_id):
+        return self.get_player_url(kp_id, "collaps")
+
+    def get_alloha_url(self, kp_id):
+        return self.get_player_url(kp_id, "alloha")
 
     def get_playback(self, kp_id, season=None, episode=None):
         """Данные для воспроизведения: карточка, сезоны, поток и субтитры.
@@ -110,6 +116,38 @@ class FilmachTvApi:
     def fetch_master(self, master_url):
         """Скачать HLS master-плейлист (CDN требует браузерный TLS)."""
         return self._get(master_url, referer=f"{self.BASE_URL}/")
+
+    def get_alloha_data(self, kp_id, season=None, episode=None):
+        """Карточка, iframe Alloha и fileList со всеми сезонами/сериями."""
+        item = self.get_item(kp_id)
+        if not item:
+            return None
+
+        alloha_url = self.get_alloha_url(kp_id)
+        if not alloha_url:
+            return {"item": item, "error": "Плеер Alloha недоступен"}
+
+        params = []
+        if season:
+            params.append(("season", season))
+        if episode:
+            params.append(("episode", episode))
+        if params:
+            sep = "&" if "?" in alloha_url else "?"
+            alloha_url = f"{alloha_url}{sep}{urlencode(params)}"
+
+        page_type = "serial" if item.get("type") == "serial" else "film"
+        page = self._get(
+            alloha_url, referer=f"{self.BASE_URL}/{page_type}/{kp_id}"
+        )
+        file_list = parse_alloha_filelist(page)
+        if not file_list:
+            return {
+                "item": item,
+                "url": alloha_url,
+                "error": "Не удалось разобрать список серий Alloha",
+            }
+        return {"item": item, "url": alloha_url, "file_list": file_list}
 
     def get_master_variants(self, master_url):
         """Список доступных качеств HLS: [{'height': 720, 'width': 1280, ...}]."""
@@ -175,6 +213,50 @@ def _first_string(text, key):
     pattern = re.compile(r"""["']?%s["']?\s*:\s*["']([^"']+)["']""" % re.escape(key))
     match = pattern.search(text)
     return match.group(1).replace("\\/", "/") if match else None
+
+
+def _js_unescape(value):
+    """Аккуратно раскодировать JS-строку, не ломая кириллицу."""
+    value = re.sub(
+        r"\\u([0-9a-fA-F]{4})",
+        lambda match: chr(int(match.group(1), 16)),
+        value,
+    )
+    return (
+        value.replace("\\/", "/")
+        .replace("\\'", "'")
+        .replace('\\"', '"')
+    )
+
+
+def parse_alloha_filelist(page_html):
+    """Достать fileList из HTML-страницы плеера Alloha."""
+    match = re.search(
+        r"(?:const|var|let)\s+fileList\s*=\s*JSON\.parse\('(.+?)'\);",
+        page_html,
+        re.S,
+    )
+    if not match:
+        return None
+    try:
+        return json.loads(_js_unescape(match.group(1)))
+    except ValueError:
+        return None
+
+
+def alloha_seasons(file_list):
+    """Сезоны Alloha: {номер сезона: [номера серий]}."""
+    result = {}
+    for season, episodes in (file_list.get("all") or {}).items():
+        if not str(season).isdigit() or not isinstance(episodes, dict):
+            continue
+        episode_numbers = sorted(
+            int(episode)
+            for episode in episodes
+            if str(episode).isdigit()
+        )
+        result[int(season)] = episode_numbers
+    return result
 
 
 def _parse_hls_attributes(value):
