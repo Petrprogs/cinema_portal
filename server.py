@@ -1378,6 +1378,7 @@ def process_filmachtv_item():
         request.args.get("season"),
         request.args.get("episode"),
         player=request.args.get("player"),
+        audio=request.args.get("audio"),
     )
 
 
@@ -1394,7 +1395,7 @@ def filmachtv_stream():
     return _proxy_fetch(master_url, hls_filter=hls_filter)
 
 
-def _filmachtv_item_url(kp_id, season=None, episode=None, player=None):
+def _filmachtv_item_url(kp_id, season=None, episode=None, player=None, audio=None):
     url = f"{request.host_url}filmachtv/process_item?kp_id={quote_plus(str(kp_id))}"
     if season:
         url += f"&season={quote_plus(str(season))}"
@@ -1402,6 +1403,8 @@ def _filmachtv_item_url(kp_id, season=None, episode=None, player=None):
         url += f"&episode={quote_plus(str(episode))}"
     if player:
         url += f"&player={quote_plus(str(player))}"
+    if audio is not None:
+        url += f"&audio={quote_plus(str(audio))}"
     return url
 
 
@@ -1435,7 +1438,7 @@ def _alloha_quality_label(value):
 
 
 def handle_filmachtv_alloha(
-    client, kp_id, season, episode, response_template, item=None
+    client, kp_id, season, episode, response_template, item=None, audio=None
 ):
     """Фоллбек через Alloha: сезоны из fileList, поток — из headless-плеера."""
     try:
@@ -1534,6 +1537,46 @@ def handle_filmachtv_alloha(
         )
         return jsonify(response_template)
 
+    def add_audio_choice(index, source):
+        audio_label = source.get("label") or f"Аудио {index + 1}"
+        qualities = source.get("quality") or {}
+        response_template["channels"].append(
+            create_channel_item(
+                title=f"Озвучка: {audio_label}",
+                icon=url_for("resources", res="film.png", _external=True),
+                description=(
+                    f"{description}<br>Качеств: {len(qualities)}"
+                ),
+                playlist_url=_filmachtv_item_url(
+                    kp_id,
+                    season=season,
+                    episode=episode,
+                    player="alloha",
+                    audio=index,
+                ),
+            )
+        )
+
+    if audio is None or str(audio).strip() == "":
+        for index, source in enumerate(sources):
+            add_audio_choice(index, source)
+        return jsonify(response_template)
+
+    try:
+        audio_index = int(audio)
+    except (TypeError, ValueError):
+        audio_index = None
+    if audio_index is None or not 0 <= audio_index < len(sources):
+        response_template.update(
+            {"notify": "Озвучка Alloha не найдена", "cmd": "back();"}
+        )
+        return jsonify(response_template)
+
+    source = sources[audio_index]
+    audio_label = source.get("label") or f"Аудио {audio_index + 1}"
+    qualities = source.get("quality") or {}
+    description += f"<br>Озвучка: {audio_label}"
+
     subtitles = [
         [
             track.get("label") or "Субтитры",
@@ -1544,32 +1587,26 @@ def handle_filmachtv_alloha(
     ]
 
     seen_urls = set()
-    for source in sources:
-        audio_label = source.get("label") or "Аудио"
-        qualities = source.get("quality") or {}
 
-        def quality_number(item):
-            match = re.search(r"\d+", str(item[0]))
-            return int(match.group()) if match else 0
+    def quality_number(item):
+        match = re.search(r"\d+", str(item[0]))
+        return int(match.group()) if match else 0
 
-        for quality, stream_url in sorted(
-            qualities.items(), key=quality_number, reverse=True
-        ):
-            if not stream_url or stream_url in seen_urls:
-                continue
-            seen_urls.add(stream_url)
-            response_template["channels"].append(
-                create_channel_item(
-                    title=(
-                        f"{title} — {audio_label} — "
-                        f"{_alloha_quality_label(quality)}"
-                    ),
-                    icon=url_for("resources", res="film.png", _external=True),
-                    description=description,
-                    stream_url=maybe_proxy_stream_url(stream_url),
-                    subtitles=subtitles or None,
-                )
+    for quality, stream_url in sorted(
+        qualities.items(), key=quality_number, reverse=True
+    ):
+        if not stream_url or stream_url in seen_urls:
+            continue
+        seen_urls.add(stream_url)
+        response_template["channels"].append(
+            create_channel_item(
+                title=f"{title} — {_alloha_quality_label(quality)}",
+                icon=url_for("resources", res="film.png", _external=True),
+                description=description,
+                stream_url=maybe_proxy_stream_url(stream_url),
+                subtitles=subtitles or None,
             )
+        )
 
     if not seen_urls:
         response_template.update(
@@ -1578,7 +1615,7 @@ def handle_filmachtv_alloha(
     return jsonify(response_template)
 
 
-def handle_filmachtv(kp_id, season=None, episode=None, player=None):
+def handle_filmachtv(kp_id, season=None, episode=None, player=None, audio=None):
     response_template = load_json("templates/search_result_page.json")
     client = FilmachTvApi.FilmachTvApi()
     playback = None
@@ -1597,6 +1634,7 @@ def handle_filmachtv(kp_id, season=None, episode=None, player=None):
             episode,
             response_template,
             item=(playback or {}).get("item"),
+            audio=audio,
         )
 
     item = playback.get("item") or {}
