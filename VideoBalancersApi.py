@@ -29,21 +29,22 @@ class VideoBalancersApi():
         return response.json() if response.status_code == 200 else {}
 
     def get_providers(self, search_data):
-        result = []
-
         rezka = HdRezkaApi.HdRezkaApi("", search_data, config.REZKA_EMAIL, config.REZKA_PASSWORD)
         if rezka.found_item:
             print("Found hdrezka")
             self.url = rezka.url
-            result.append("hdRezka")
-        if config.RUTRACKER_USERNAME and config.RUTRACKER_PASSWORD:
-            result.append("rutracker")
-        if config.ENABLE_RUTUBE:
-            result.append("filmach")
+
+        result = []
         if getattr(config, "ENABLE_FILMACH_TV", False):
             result.append("filmachtv")
         if config.ENABLE_VKVIDEO:
             result.append("vkvideo")
+        if config.ENABLE_RUTUBE:
+            result.append("filmach")
+        if config.RUTRACKER_USERNAME and config.RUTRACKER_PASSWORD:
+            result.append("rutracker")
+        if rezka.found_item:
+            result.append("hdRezka")
         return result
 
     def get_provider(self, name, search_data=None):
