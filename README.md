@@ -9,7 +9,7 @@ Flask-бэкенд для Forkplayer: поиск через Kinopoisk API, по�
 - **HdRezka** (`videobalancers/HdRezkaApi.py`) — поиск, сезоны/эпизоды/переводы, потоки и субтитры.
 - **Rutracker** (`videobalancers/RutrackerApi.py`) — поиск раздач, инфо о топике, скачивание `.torrent` (нужны логин/пароль, опционально прокси).
 - **Rutube / Filmach** (`videobalancers/FilmachRutube.py`, флаг `ENABLE_RUTUBE`) — потоки через Rutube API.
-- **Filmach.tv** (`videobalancers/FilmachTvApi.py`, флаг `ENABLE_FILMACH_TV`) — карточка по Kinopoisk ID (`/film/<id>` или `/serial/<id>`), HLS-потоки через встроенный плеер Collaps, фоллбек через Alloha (`videobalancers/AllohaBrowser.py`, headless Camoufox), сезоны/серии и выбор качества (Авто, 1080p, 720p…).
+- **Filmach.tv** (`videobalancers/FilmachTvApi.py`, флаг `ENABLE_FILMACH_TV`) — карточка по Kinopoisk ID (`/film/<id>` или `/serial/<id>`), HLS-потоки через встроенный плеер Collaps, фоллбек через Alloha (`videobalancers/AllohaBrowser.py`, headless Camoufox) с отдельным выбором озвучки и качества, сезоны/серии.
 - **VK Video** (`videobalancers/VkVideoApi.py`, флаг `ENABLE_VKVIDEO`) — потоки через VK Video API.
 - **Локальные видео** — сканирование каталогов из `LOCAL_VIDEO_DIRS`, раздача через `/serve_local_video`, magnet через `yt-dlp`.
 
