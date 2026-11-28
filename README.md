@@ -9,6 +9,7 @@ Flask-бэкенд для Forkplayer: поиск через Kinopoisk API, по�
 - **HdRezka** (`videobalancers/HdRezkaApi.py`) — поиск, сезоны/эпизоды/переводы, потоки и субтитры.
 - **Rutracker** (`videobalancers/RutrackerApi.py`) — поиск раздач, инфо о топике, скачивание `.torrent` (нужны логин/пароль, опционально прокси).
 - **Rutube / Filmach** (`videobalancers/FilmachRutube.py`, флаг `ENABLE_RUTUBE`) — потоки через Rutube API.
+- **Filmach.tv** (`videobalancers/FilmachTvApi.py`, флаг `ENABLE_FILMACH_TV`) — карточка по Kinopoisk ID (`/film/<id>` или `/serial/<id>`), HLS-потоки через встроенный плеер Collaps, сезоны/серии и выбор качества (Авто, 1080p, 720p…).
 - **VK Video** (`videobalancers/VkVideoApi.py`, флаг `ENABLE_VKVIDEO`) — потоки через VK Video API.
 - **Локальные видео** — сканирование каталогов из `LOCAL_VIDEO_DIRS`, раздача через `/serve_local_video`, magnet через `yt-dlp`.
 
@@ -24,6 +25,8 @@ Flask-бэкенд для Forkplayer: поиск через Kinopoisk API, по�
 - `/rezka/process_item/` — навигация HdRezka (сезон/эпизод/перевод).
 - `/tracker/process_item` — навигация Rutracker.
 - `/filmach/process_item` — навигация Rutube/Filmach.
+- `/filmachtv/process_item` — навигация Filmach.tv (сезоны/серии, HLS).
+- `/filmachtv/stream` — HLS-плейлист Filmach.tv с фильтром по качеству.
 - `/vkvideo/process_item` — навигация VK Video.
 - `/bookmarks/` — избранное.
 - `/add_to_fav/`, `/rem_from_fav/` — добавить/убрать избранное.

@@ -40,6 +40,8 @@ class VideoBalancersApi():
             result.append("rutracker")
         if config.ENABLE_RUTUBE:
             result.append("filmach")
+        if getattr(config, "ENABLE_FILMACH_TV", False):
+            result.append("filmachtv")
         if config.ENABLE_VKVIDEO:
             result.append("vkvideo")
         return result

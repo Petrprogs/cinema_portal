@@ -30,6 +30,8 @@ ENABLE_HTTP_PROXY_STREAMS = False
 
 ENABLE_RUTUBE = False
 
+ENABLE_FILMACH_TV = False
+
 ENABLE_VKVIDEO = False
 
 # htorrent gateway (Rutracker-стриминг через /tracker/process_item)

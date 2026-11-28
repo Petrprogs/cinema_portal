@@ -9,8 +9,10 @@ import shutil
 import signal
 import subprocess
 import sys
+import threading
 from urllib.parse import quote_plus, unquote_plus, urljoin
 
+import curl_cffi
 import requests
 import yt_dlp
 from flask import (
@@ -29,7 +31,13 @@ from flask_cors import CORS
 
 import VideoBalancersApi
 from utils import *
-from videobalancers import FilmachRutube, HdRezkaApi, RutrackerApi, VkVideoApi
+from videobalancers import (
+    FilmachRutube,
+    FilmachTvApi,
+    HdRezkaApi,
+    RutrackerApi,
+    VkVideoApi,
+)
 
 try:
     import config
@@ -510,9 +518,12 @@ def process_item():
         )
 
         for provider in providers:
+            provider_title = (
+                "Filmach.tv" if provider == "filmachtv" else provider.capitalize()
+            )
             response_template["channels"].append(
                 create_channel_item(
-                    title=provider.capitalize(),
+                    title=provider_title,
                     icon=url_for("resources", res="film.png", _external=True),
                     playlist_url=f"{clean_url_from_unwanted_params(request.url)}&source={provider}",
                 )
@@ -540,6 +551,8 @@ def handle_cdn(response_template, cdn_name):
         return redirect(f"{request.host_url}/tracker/process_item?kp_id={kp_id}", 302)
     elif cdn_name == "filmach":
         return redirect(f"{request.host_url}/filmach/process_item?kp_id={kp_id}", 302)
+    elif cdn_name == "filmachtv":
+        return redirect(f"{request.host_url}/filmachtv/process_item?kp_id={kp_id}", 302)
     elif cdn_name == "vkvideo":
         return redirect(f"{request.host_url}/vkvideo/process_item?kp_id={kp_id}", 302)
 
@@ -1053,7 +1066,34 @@ def htorrent_stream():
     return _proxy_fetch(target_url)
 
 
-def _proxy_fetch(target_url):
+_proxy_threadlocal = threading.local()
+
+
+def _is_filmach_cdn(url):
+    """CDN filmach.tv (Collaps) проверяет UA/TLS-отпечаток и отдаёт 410."""
+    try:
+        from urllib.parse import urlparse
+
+        host = (urlparse(url).hostname or "").lower()
+    except Exception:
+        return False
+    return host == "interkh.com" or host.endswith(".interkh.com")
+
+
+def _filmach_cdn_get(url, range_header=None):
+    """Запрос к CDN Filmach через curl_cffi с браузерным TLS-отпечатком."""
+    session = getattr(_proxy_threadlocal, "session", None)
+    if session is None:
+        session = curl_cffi.Session(impersonate="chrome131")
+        _proxy_threadlocal.session = session
+    headers = {"Referer": "https://filmach.tv/"}
+    if range_header:
+        headers["Range"] = range_header
+    return session.get(url, headers=headers, stream=True, timeout=(5, 30))
+
+
+def _proxy_fetch(target_url, hls_filter=None):
+    range_header = request.headers.get("Range")
     headers = {
         "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
         "Accept-Language": "en-us,en;q=0.5",
@@ -1062,8 +1102,8 @@ def _proxy_fetch(target_url):
         "Cookie": "tstc=p",
         "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/139.0.0.0 Safari/537.36"
     }
-    if request.headers.get("Range"):
-        headers["Range"] = request.headers.get("Range")
+    if range_header:
+        headers["Range"] = range_header
 
     # htorrent gateway требует basic-auth; клиент (ТВ) её не передаст,
     # поэтому подставляем credentials на стороне портала.
@@ -1086,15 +1126,36 @@ def _proxy_fetch(target_url):
     if "okcdn" in target_url:
         print(target_url.split("https://")[-1].split("/")[0])
         headers["Host"] = target_url.split("https://")[-1].split("/")[0]
-    try:
-        resp = requests.get(target_url, headers=headers, stream=True, timeout=(5, 30))
-    except requests.RequestException as e:
-        return jsonify({"notify": f"Ошибка прокси: {e}", "cmd": "back();"}), 502
+    if _is_filmach_cdn(target_url):
+        try:
+            resp = _filmach_cdn_get(target_url, range_header)
+        except Exception as e:
+            return jsonify({"notify": f"Ошибка прокси: {e}", "cmd": "back();"}), 502
+    else:
+        try:
+            resp = requests.get(
+                target_url, headers=headers, stream=True, timeout=(5, 30)
+            )
+        except requests.RequestException as e:
+            return jsonify({"notify": f"Ошибка прокси: {e}", "cmd": "back();"}), 502
 
     content_type = resp.headers.get("Content-Type", "application/octet-stream")
     if target_url.lower().endswith(".m3u8") or "mpegurl" in content_type.lower():
-        text = resp.content.decode("utf-8", errors="ignore")
+        # curl_cffi с stream=True не заполняет .content/.text — читаем явно.
+        text = b"".join(resp.iter_content(chunk_size=8192)).decode(
+            "utf-8", errors="ignore"
+        )
+        if hls_filter:
+            text = hls_filter(text)
         result_lines = []
+
+        def proxy_uri(match):
+            raw_uri = match.group(1).strip()
+            abs_uri = urljoin(target_url, raw_uri)
+            if abs_uri.startswith(("http://", "https://")):
+                abs_uri = f"{request.host_url}stream_proxy?url={quote_plus(abs_uri)}"
+            return f'URI="{abs_uri}"'
+
         for line in text.splitlines(True):
             stripped = line.strip()
             if stripped and not stripped.startswith("#"):
@@ -1105,7 +1166,12 @@ def _proxy_fetch(target_url):
                     )
                 result_lines.append(abs_url + ("\n" if line.endswith("\n") else ""))
             else:
-                result_lines.append(line)
+                # Помимо отдельных сегментов, в HLS бывают ссылки внутри
+                # тегов: аудиодорожки/субтитры (#EXT-X-MEDIA URI=...),
+                # ключи шифрования (#EXT-X-KEY URI=...).
+                result_lines.append(
+                    re.sub(r'URI="([^"]+)"', proxy_uri, line)
+                )
 
         response = Response("".join(result_lines), status=200, mimetype=content_type)
         response.headers["Accept-Ranges"] = resp.headers.get("Accept-Ranges", "bytes")
@@ -1150,6 +1216,196 @@ def handle_filmach_search(kp_id):
             )
         )
     return jsonify(search_data)
+
+
+@app.route("/filmachtv/process_item", strict_slashes=False)
+def process_filmachtv_item():
+    kp_id = request.args.get("kp_id")
+    if not kp_id:
+        return jsonify({"notify": "Не указан Kinopoisk ID", "cmd": "back();"}), 400
+    return handle_filmachtv(
+        kp_id, request.args.get("season"), request.args.get("episode")
+    )
+
+
+@app.route("/filmachtv/stream", strict_slashes=False)
+def filmachtv_stream():
+    """Прокси master-плейлиста с фильтром по выбранному качеству."""
+    master_url = request.args.get("url")
+    if not master_url or not master_url.startswith(("http://", "https://")):
+        return jsonify({"notify": "Некорректная ссылка на поток", "cmd": "back();"}), 400
+    height = request.args.get("height")
+    hls_filter = None
+    if height:
+        hls_filter = lambda text: FilmachTvApi.filter_master_playlist(text, height)
+    return _proxy_fetch(master_url, hls_filter=hls_filter)
+
+
+def _filmachtv_item_url(kp_id, season=None, episode=None):
+    url = f"{request.host_url}filmachtv/process_item?kp_id={quote_plus(str(kp_id))}"
+    if season:
+        url += f"&season={quote_plus(str(season))}"
+    if episode:
+        url += f"&episode={quote_plus(str(episode))}"
+    return url
+
+
+def _filmachtv_poster(item):
+    poster = item.get("poster") or item.get("posterRemote") or ""
+    if poster.startswith("/"):
+        poster = f"https://filmach.tv{poster}"
+    return poster
+
+
+def _filmachtv_episode(playlist, season, episode):
+    for season_item in (playlist or {}).get("seasons", []):
+        if str(season_item.get("season")) != str(season):
+            continue
+        for episode_item in season_item.get("episodes", []):
+            if str(episode_item.get("episode")) == str(episode):
+                return episode_item
+    return None
+
+
+def _filmachtv_season_number(season_item):
+    try:
+        return int(season_item.get("season") or 0)
+    except (TypeError, ValueError):
+        return 0
+
+
+def handle_filmachtv(kp_id, season=None, episode=None):
+    response_template = load_json("templates/search_result_page.json")
+    client = FilmachTvApi.FilmachTvApi()
+    try:
+        playback = client.get_playback(kp_id, season, episode)
+    except Exception as e:
+        response_template.update(
+            {"notify": f"Ошибка Filmach.tv: {e}", "cmd": "back();"}
+        )
+        return jsonify(response_template)
+
+    if not playback:
+        response_template.update(
+            {"notify": "Filmach.tv не нашёл этот фильм", "cmd": "back();"}
+        )
+        return jsonify(response_template)
+    if playback.get("error"):
+        response_template.update(
+            {"notify": playback["error"], "cmd": "back();"}
+        )
+        return jsonify(response_template)
+
+    item = playback.get("item") or {}
+    playlist = playback.get("playlist") or {}
+    seasons = sorted(
+        playlist.get("seasons") or [],
+        key=_filmachtv_season_number,
+    )
+    poster = _filmachtv_poster(item)
+    title = item.get("title") or f"Кинопоиск {kp_id}"
+    description = (
+        f'<img style="float: left; padding-right: 15px" src="{poster}"><br>'
+        f"{title}"
+    )
+
+    if item.get("type") == "serial" and not season:
+        if not seasons:
+            response_template.update(
+                {"notify": "Сезоны не найдены", "cmd": "back();"}
+            )
+            return jsonify(response_template)
+        for season_item in seasons:
+            episodes_count = len(season_item.get("episodes") or [])
+            response_template["channels"].append(
+                create_channel_item(
+                    title=f"Сезон {season_item['season']} ({episodes_count} сер.)",
+                    icon=url_for("resources", res="film.png", _external=True),
+                    description=description,
+                    playlist_url=_filmachtv_item_url(
+                        kp_id, season=season_item["season"]
+                    ),
+                )
+            )
+        return jsonify(response_template)
+
+    if item.get("type") == "serial" and season and not episode:
+        season_item = next(
+            (
+                season_data
+                for season_data in seasons
+                if str(season_data.get("season")) == str(season)
+            ),
+            None,
+        )
+        if not season_item:
+            response_template.update(
+                {"notify": "Сезон не найден", "cmd": "back();"}
+            )
+            return jsonify(response_template)
+        for episode_item in season_item.get("episodes", []):
+            response_template["channels"].append(
+                create_channel_item(
+                    title=f"Серия {episode_item['episode']}",
+                    icon=url_for("resources", res="film.png", _external=True),
+                    description=description,
+                    playlist_url=_filmachtv_item_url(
+                        kp_id, season=season, episode=episode_item["episode"]
+                    ),
+                )
+            )
+        return jsonify(response_template)
+
+    source = playback.get("source") or {}
+    if season and episode:
+        episode_item = _filmachtv_episode(playlist, season, episode)
+        if episode_item:
+            title = episode_item.get("title") or title
+    hls_url = source.get("hls") or source.get("dash")
+    if not hls_url:
+        response_template.update(
+            {"notify": "Не удалось получить поток", "cmd": "back();"}
+        )
+        return jsonify(response_template)
+
+    subtitles = [
+        [subtitle.get("name") or "Субтитры", subtitle["url"]]
+        for subtitle in source.get("cc") or []
+        if subtitle.get("url")
+    ]
+    audio_names = (source.get("audio") or {}).get("names") or []
+    if audio_names:
+        description += "<br>Аудио: " + ", ".join(audio_names)
+
+    def add_stream(stream_title, stream_url):
+        response_template["channels"].append(
+            create_channel_item(
+                title=stream_title,
+                icon=url_for("resources", res="film.png", _external=True),
+                description=description,
+                stream_url=stream_url,
+                subtitles=subtitles or None,
+            )
+        )
+
+    variants = []
+    if source.get("hls"):
+        try:
+            variants = client.get_master_variants(source["hls"])
+        except Exception as e:
+            print(f"filmachtv variants error: {e}")
+
+    if variants:
+        add_stream(f"{title} — Авто", maybe_proxy_stream_url(hls_url))
+        for variant in variants:
+            add_stream(
+                f"{title} — {variant['height']}p",
+                f"{request.host_url}filmachtv/stream?url={quote_plus(hls_url)}"
+                f"&height={variant['height']}",
+            )
+    else:
+        add_stream(f"{title} — смотреть", maybe_proxy_stream_url(hls_url))
+    return jsonify(response_template)
 
 
 @app.route("/vkvideo/process_item", strict_slashes=False)
