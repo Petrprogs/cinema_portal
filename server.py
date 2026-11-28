@@ -1461,6 +1461,8 @@ def handle_filmachtv_alloha(
     file_list = data.get("file_list") or {}
     poster = _filmachtv_poster(item)
     title = item.get("title") or f"Кинопоиск {kp_id}"
+    if item.get("type") == "serial" and season and episode:
+        title = f"{title} — {season} сезон, {episode} серия"
     description = (
         f'<img style="float: left; padding-right: 15px" src="{poster}"><br>'
         f"{title}<br>Источник: Alloha"
