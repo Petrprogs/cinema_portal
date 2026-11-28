@@ -9,6 +9,7 @@
 
 import json
 import re
+import time
 from urllib.parse import urlencode
 
 import curl_cffi
@@ -28,12 +29,28 @@ class FilmachTvApi:
         headers = dict(self.headers)
         if referer:
             headers["Referer"] = referer
-        with curl_cffi.Session(impersonate="chrome131") as session:
-            response = session.get(
-                url, headers=headers, timeout=self.timeout, allow_redirects=True
-            )
-            response.raise_for_status()
-            return response.json() if as_json else response.text
+        last_error = None
+        for attempt in range(3):
+            try:
+                with curl_cffi.Session(impersonate="chrome131") as session:
+                    response = session.get(
+                        url,
+                        headers=headers,
+                        timeout=self.timeout,
+                        allow_redirects=True,
+                    )
+                if response.status_code >= 500 and attempt < 2:
+                    last_error = RuntimeError(f"HTTP {response.status_code}")
+                    time.sleep(0.4 * (attempt + 1))
+                    continue
+                response.raise_for_status()
+                return response.json() if as_json else response.text
+            except Exception as e:
+                last_error = e
+                if attempt >= 2:
+                    raise
+                time.sleep(0.4 * (attempt + 1))
+        raise last_error or RuntimeError("request failed")
 
     def get_item(self, kp_id):
         """Карточка фильма/сериала по Kinopoisk ID."""
@@ -92,14 +109,7 @@ class FilmachTvApi:
 
     def fetch_master(self, master_url):
         """Скачать HLS master-плейлист (CDN требует браузерный TLS)."""
-        with curl_cffi.Session(impersonate="chrome131") as session:
-            response = session.get(
-                master_url,
-                headers={"Referer": f"{self.BASE_URL}/"},
-                timeout=self.timeout,
-            )
-            response.raise_for_status()
-            return response.text
+        return self._get(master_url, referer=f"{self.BASE_URL}/")
 
     def get_master_variants(self, master_url):
         """Список доступных качеств HLS: [{'height': 720, 'width': 1280, ...}]."""

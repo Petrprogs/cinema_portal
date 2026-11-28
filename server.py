@@ -10,6 +10,8 @@ import signal
 import subprocess
 import sys
 import threading
+import time
+from functools import lru_cache
 from urllib.parse import quote_plus, unquote_plus, urljoin
 
 import curl_cffi
@@ -141,6 +143,16 @@ def maybe_proxy_stream_url(url):
         return url
     if url.startswith("http://") or url.startswith("https://"):
         return f"{request.host_url}stream_proxy?url={quote_plus(url)}"
+    return url
+
+
+def image_url_for_client(url):
+    """WebP-обложки не читаются на части приставок — отдаём их как JPEG."""
+    if not url:
+        return url
+    clean_url = url.split("?", 1)[0].lower()
+    if clean_url.endswith(".webp"):
+        return f"{request.host_url}image_proxy?url={quote_plus(url)}"
     return url
 
 
@@ -479,7 +491,7 @@ def turbo_search():
             description_slice = ""
 
         description = (
-            f'<img style="float: left; padding-right: 15px" src="{item["posterUrlPreview"]}">'
+            f'<img style="float: left; padding-right: 15px" src="{image_url_for_client(item["posterUrlPreview"])}">'
             f'{item["year"]}<br>'
             f'{", ".join(country["country"] for country in item["countries"])}<br>'
             f'Жанры: {", ".join(genre["genre"] for genre in item["genres"])}<br>'
@@ -1049,6 +1061,21 @@ def stream_proxy():
     return _proxy_fetch(target_url)
 
 
+@app.route("/image_proxy", strict_slashes=False)
+def image_proxy():
+    """Отдавать WebP-обложки как JPEG для старых приставок."""
+    target_url = request.args.get("url")
+    if not target_url or not target_url.startswith(("http://", "https://")):
+        return jsonify({"notify": "Некорректная ссылка на изображение", "cmd": "back();"}), 400
+    try:
+        data, mimetype = _convert_image_cached(target_url)
+    except Exception as e:
+        return jsonify({"notify": f"Ошибка загрузки обложки: {e}", "cmd": "back();"}), 502
+    response = Response(data, mimetype=mimetype)
+    response.headers["Cache-Control"] = "public, max-age=86400"
+    return response
+
+
 @app.route("/htorrent_stream/", strict_slashes=False)
 def htorrent_stream():
     """Проксирование потока htorrent по id из app_state.
@@ -1067,6 +1094,90 @@ def htorrent_stream():
 
 
 _proxy_threadlocal = threading.local()
+
+
+class _UpstreamHTTPError(RuntimeError):
+    def __init__(self, status):
+        super().__init__(f"HTTP {status}")
+        self.status = status
+
+
+def _retry_call(func, attempts=3, retry_statuses=(500, 502, 503, 504), delay=0.4):
+    """Повторить сетевой запрос 2-3 раза перед показом ошибки."""
+    last_error = None
+    for attempt in range(attempts):
+        try:
+            result = func()
+        except Exception as e:
+            last_error = e
+            if attempt + 1 >= attempts:
+                raise
+            time.sleep(delay * (attempt + 1))
+            continue
+
+        if getattr(result, "status_code", 200) in retry_statuses and attempt + 1 < attempts:
+            try:
+                result.close()
+            except Exception:
+                pass
+            time.sleep(delay * (attempt + 1))
+            continue
+        return result
+    raise last_error or RuntimeError("request failed")
+
+
+@lru_cache(maxsize=256)
+def _convert_image_cached(url):
+    """Скачать обложку и при необходимости сконвертировать WebP в JPEG."""
+    headers = {}
+    try:
+        from urllib.parse import urlparse
+
+        host = (urlparse(url).hostname or "").lower()
+        if host == "filmach.tv" or host.endswith(".filmach.tv"):
+            headers["Referer"] = "https://filmach.tv/"
+    except Exception:
+        pass
+
+    def fetch():
+        with curl_cffi.Session(impersonate="chrome131") as session:
+            return session.get(url, headers=headers, timeout=(10, 60))
+
+    resp = _retry_call(fetch, retry_statuses=(500, 502, 503, 504))
+    resp.raise_for_status()
+    data = resp.content
+    content_type = (resp.headers.get("Content-Type") or "").lower()
+    is_webp = "webp" in content_type or url.split("?", 1)[0].lower().endswith(".webp")
+    if not is_webp:
+        return data, resp.headers.get("Content-Type") or "application/octet-stream"
+
+    process = subprocess.run(
+        [
+            "ffmpeg",
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-f",
+            "image2pipe",
+            "-i",
+            "pipe:0",
+            "-vframes",
+            "1",
+            "-f",
+            "mjpeg",
+            "-q:v",
+            "4",
+            "pipe:1",
+        ],
+        input=data,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        timeout=30,
+    )
+    if process.returncode != 0 or not process.stdout:
+        error = process.stderr.decode("utf-8", errors="ignore")[:200]
+        raise RuntimeError(f"webp conversion failed: {error}")
+    return process.stdout, "image/jpeg"
 
 
 def _is_filmach_cdn(url):
@@ -1126,25 +1237,56 @@ def _proxy_fetch(target_url, hls_filter=None):
     if "okcdn" in target_url:
         print(target_url.split("https://")[-1].split("/")[0])
         headers["Host"] = target_url.split("https://")[-1].split("/")[0]
-    if _is_filmach_cdn(target_url):
-        try:
-            resp = _filmach_cdn_get(target_url, range_header)
-        except Exception as e:
-            return jsonify({"notify": f"Ошибка прокси: {e}", "cmd": "back();"}), 502
-    else:
-        try:
-            resp = requests.get(
-                target_url, headers=headers, stream=True, timeout=(5, 30)
-            )
-        except requests.RequestException as e:
-            return jsonify({"notify": f"Ошибка прокси: {e}", "cmd": "back();"}), 502
-
-    content_type = resp.headers.get("Content-Type", "application/octet-stream")
-    if target_url.lower().endswith(".m3u8") or "mpegurl" in content_type.lower():
-        # curl_cffi с stream=True не заполняет .content/.text — читаем явно.
-        text = b"".join(resp.iter_content(chunk_size=8192)).decode(
-            "utf-8", errors="ignore"
+    def fetch_upstream():
+        if _is_filmach_cdn(target_url):
+            return _filmach_cdn_get(target_url, range_header)
+        return requests.get(
+            target_url, headers=headers, stream=True, timeout=(5, 30)
         )
+
+    def open_upstream():
+        resp = _retry_call(fetch_upstream, retry_statuses=(500, 502, 503, 504))
+        if resp.status_code >= 400:
+            code = resp.status_code
+            try:
+                resp.close()
+            except Exception:
+                pass
+            raise _UpstreamHTTPError(code)
+        return resp
+
+    resp = None
+    chunks = None
+    first_chunk = None
+    text = None
+    is_playlist = ".m3u8" in target_url.lower()
+    content_type = "application/octet-stream"
+
+    for attempt in range(3):
+        try:
+            resp = open_upstream()
+            content_type = resp.headers.get("Content-Type", "application/octet-stream")
+            if ".m3u8" in target_url.lower() or "mpegurl" in content_type.lower():
+                is_playlist = True
+                # curl_cffi с stream=True не заполняет .content/.text — читаем явно.
+                text = b"".join(resp.iter_content(chunk_size=8192)).decode(
+                    "utf-8", errors="ignore"
+                )
+            else:
+                is_playlist = False
+                chunks = resp.iter_content(chunk_size=8192)
+                first_chunk = next((chunk for chunk in chunks if chunk), None)
+            break
+        except _UpstreamHTTPError as e:
+            if e.status < 500 or attempt >= 2:
+                return jsonify({"notify": f"Ошибка прокси: {e}", "cmd": "back();"}), 502
+            time.sleep(0.4 * (attempt + 1))
+        except Exception as e:
+            if attempt >= 2:
+                return jsonify({"notify": f"Ошибка прокси: {e}", "cmd": "back();"}), 502
+            time.sleep(0.4 * (attempt + 1))
+
+    if is_playlist:
         if hls_filter:
             text = hls_filter(text)
         result_lines = []
@@ -1178,7 +1320,9 @@ def _proxy_fetch(target_url, hls_filter=None):
         return response
 
     def generate():
-        for chunk in resp.iter_content(chunk_size=8192):
+        if first_chunk:
+            yield first_chunk
+        for chunk in chunks:
             if chunk:
                 yield chunk
 
@@ -1206,7 +1350,7 @@ def handle_filmach_search(kp_id):
     client = FilmachRutube.FilmachRutube()
     search_result = client.search(title)
     for item in search_result[:30]:
-        description = f'<img style="float: left; padding-right: 15px; height: 40%; width: auto" src="{item["thumbnail_url"]}"><br>{item["title"]}'
+        description = f'<img style="float: left; padding-right: 15px; height: 40%; width: auto" src="{image_url_for_client(item["thumbnail_url"])}"><br>{item["title"]}'
         search_data["channels"].append(
             create_channel_item(
                 title=item["title"],
@@ -1254,7 +1398,7 @@ def _filmachtv_poster(item):
     poster = item.get("poster") or item.get("posterRemote") or ""
     if poster.startswith("/"):
         poster = f"https://filmach.tv{poster}"
-    return poster
+    return image_url_for_client(poster)
 
 
 def _filmachtv_episode(playlist, season, episode):
@@ -1431,7 +1575,7 @@ def handle_vkvideo_search(kp_id):
     client = VkVideoApi.VkVideoApi()
     search_result = client.search(title)
     for item in search_result[-30:]:
-        description = f'<img style="float: left; padding-right: 15px; height: 40%; width: auto" src="{item["thumbnail_url"]}"><br>{item["title"]}'
+        description = f'<img style="float: left; padding-right: 15px; height: 40%; width: auto" src="{image_url_for_client(item["thumbnail_url"])}"><br>{item["title"]}'
         search_data["channels"].append(
             create_channel_item(
                 title=item["title"],

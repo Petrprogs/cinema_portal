@@ -34,6 +34,7 @@ Flask-бэкенд для Forkplayer: поиск через Kinopoisk API, по�
 - `/local_videos/` — список локальных файлов.
 - `/serve_local_video` — раздача локального файла.
 - `/stream_proxy` — проксирование HTTP-потоков (если `ENABLE_HTTP_PROXY_STREAMS=True`).
+- `/image_proxy` — конвертация WebP-обложек в JPEG на лету.
 - `/res/<res>` — статика (иконки из `res/`).
 
 Авторизация: query-параметры `box_mac` (или запрос с `127.0.0.1`).
