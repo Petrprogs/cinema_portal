@@ -1062,6 +1062,22 @@ def stream_proxy():
     return _proxy_fetch(target_url)
 
 
+@app.route("/alloha_stream", strict_slashes=False)
+def alloha_stream():
+    """Проксирование потока Alloha с перебором зеркал из ' or '."""
+    hid = request.args.get("id")
+    urls = app_state.get("alloha_streams", {}).get(hid) if hid else None
+    if not urls:
+        return jsonify({"notify": "Ссылка устарела, выберите качество заново", "cmd": "back();"}), 404
+    last_response = None
+    for stream_url in urls:
+        response = _proxy_fetch(stream_url)
+        if response.status_code != 502:
+            return response
+        last_response = response
+    return last_response
+
+
 @app.route("/image_proxy", strict_slashes=False)
 def image_proxy():
     """Отдавать WebP-обложки как JPEG для старых приставок."""
@@ -1437,6 +1453,22 @@ def _alloha_quality_label(value):
     return f"{text}p" if text.isdigit() else text
 
 
+def _alloha_url_list(value):
+    """Alloha иногда отдаёт несколько зеркал через ' or ' (или списком)."""
+    if not value:
+        return []
+    if isinstance(value, (list, tuple)):
+        candidates = value
+    else:
+        candidates = re.split(r"\s+or\s+", str(value).strip(), flags=re.IGNORECASE)
+    urls = []
+    for part in candidates:
+        part = str(part).strip().replace("\\/", "/")
+        if part.startswith(("http://", "https://")) and part not in urls:
+            urls.append(part)
+    return urls
+
+
 def handle_filmachtv_alloha(
     client, kp_id, season, episode, response_template, item=None, audio=None
 ):
@@ -1577,33 +1609,46 @@ def handle_filmachtv_alloha(
     qualities = source.get("quality") or {}
     description += f"<br>Озвучка: {audio_label}"
 
-    subtitles = [
-        [
-            track.get("label") or "Субтитры",
-            maybe_proxy_stream_url(track["src"]),
-        ]
-        for track in payload.get("tracks") or []
-        if track.get("kind") == "captions" and track.get("src")
-    ]
+    subtitles = []
+    for track in payload.get("tracks") or []:
+        if track.get("kind") != "captions":
+            continue
+        track_urls = _alloha_url_list(track.get("src"))
+        if track_urls:
+            subtitles.append(
+                [
+                    track.get("label") or "Субтитры",
+                    maybe_proxy_stream_url(track_urls[0]),
+                ]
+            )
 
     seen_urls = set()
+    stream_map = app_state.setdefault("alloha_streams", {})
+    if len(stream_map) > 500:
+        stream_map.clear()
 
     def quality_number(item):
         match = re.search(r"\d+", str(item[0]))
         return int(match.group()) if match else 0
 
-    for quality, stream_url in sorted(
+    for quality, raw_stream in sorted(
         qualities.items(), key=quality_number, reverse=True
     ):
-        if not stream_url or stream_url in seen_urls:
+        stream_urls = _alloha_url_list(raw_stream)
+        if not stream_urls:
             continue
-        seen_urls.add(stream_url)
+        stream_key = tuple(stream_urls)
+        if stream_key in seen_urls:
+            continue
+        seen_urls.add(stream_key)
+        hid = hashlib.md5("|".join(stream_urls).encode()).hexdigest()[:12]
+        stream_map[hid] = stream_urls
         response_template["channels"].append(
             create_channel_item(
                 title=f"{title} — {_alloha_quality_label(quality)}",
                 icon=url_for("resources", res="film.png", _external=True),
                 description=description,
-                stream_url=maybe_proxy_stream_url(stream_url),
+                stream_url=f"{request.host_url}alloha_stream?id={hid}",
                 subtitles=subtitles or None,
             )
         )
