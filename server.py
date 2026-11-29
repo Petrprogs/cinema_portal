@@ -1225,6 +1225,12 @@ def _filmach_cdn_get(url, range_header=None):
     return session.get(url, headers=headers, stream=True, timeout=(5, 30))
 
 
+def _proxy_error(message):
+    response = jsonify({"notify": f"Ошибка прокси: {message}", "cmd": "back();"})
+    response.status_code = 502
+    return response
+
+
 def _proxy_fetch(target_url, hls_filter=None):
     range_header = request.headers.get("Range")
     headers = {
@@ -1301,11 +1307,11 @@ def _proxy_fetch(target_url, hls_filter=None):
             break
         except _UpstreamHTTPError as e:
             if e.status < 500 or attempt >= 2:
-                return jsonify({"notify": f"Ошибка прокси: {e}", "cmd": "back();"}), 502
+                return _proxy_error(e)
             time.sleep(0.4 * (attempt + 1))
         except Exception as e:
             if attempt >= 2:
-                return jsonify({"notify": f"Ошибка прокси: {e}", "cmd": "back();"}), 502
+                return _proxy_error(e)
             time.sleep(0.4 * (attempt + 1))
 
     if is_playlist:
