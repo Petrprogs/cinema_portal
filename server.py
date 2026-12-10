@@ -458,8 +458,37 @@ def resources(res):
 @app.route("/search", strict_slashes=False)
 def turbo_search():
     search_data = load_json("templates/search_result_page.json")
+    query = (request.args.get("search") or "").strip()
+    if not query:
+        message = "Введите поисковый запрос"
+        search_data["notify"] = message
+        search_data["channels"].append(
+            create_channel_item(
+                title=message,
+                icon=url_for("resources", res="film.png", _external=True),
+            )
+        )
+        return jsonify(search_data)
+
     balancers_api = VideoBalancersApi.VideoBalancersApi()
-    search_result = balancers_api.search(request.args.get("search"))
+    search_result = balancers_api.search(query)
+    films = search_result.get("films") if isinstance(search_result, dict) else None
+    if not isinstance(films, list) or not films:
+        error = search_result.get("error") if isinstance(search_result, dict) else None
+        if error:
+            print(f"Kinopoisk search error: {error}")
+            message = "Поиск временно недоступен. Попробуйте позже."
+        else:
+            message = "Ничего не найдено"
+        search_data["notify"] = message
+        search_data["channels"].append(
+            create_channel_item(
+                title=message,
+                icon=url_for("resources", res="film.png", _external=True),
+                description=f"Запрос: {query}",
+            )
+        )
+        return jsonify(search_data)
 
     # Ensure mappings exist
     if "kp_id_to_title" not in app_state:
@@ -467,48 +496,63 @@ def turbo_search():
     if "kp_id_to_title_rus" not in app_state:
         app_state["kp_id_to_title_rus"] = {}
 
-    for item in search_result["films"]:
+    for item in films:
+        film_id = item.get("filmId")
+        if not film_id:
+            continue
+        year = str(item.get("year") or "")
+        name_en = item.get("nameEn") or ""
+        name_ru = item.get("nameRu") or ""
+        item_title = name_ru or name_en or f"Кинопоиск {film_id}"
+
         # Store both English and Russian mappings for later use
-        app_state["kp_id_to_title"][str(item["filmId"])] = (
-            item["nameEn"] + " " + item["year"]
-            if item.get("nameEn")
-            else item.get("nameRu", "")
+        app_state["kp_id_to_title"][str(film_id)] = (
+            f"{name_en} {year}".strip() if name_en else name_ru
         )
-        app_state["kp_id_to_title_rus"][str(item["filmId"])] = (
-            item["nameRu"] + " " + item["year"]
-            if item.get("nameRu")
-            else item.get("nameEn", "")
+        app_state["kp_id_to_title_rus"][str(film_id)] = (
+            f"{name_ru} {year}".strip() if name_ru else name_en
         )
-        description_text = item["description"] if item.get("description") else ""
+
+        description_text = item.get("description") or ""
         if description_text:
-            # Find the position of the second period
             first_period = description_text.find(".")
             second_period = description_text.find(".", first_period + 1)
-            if second_period != -1:
-                description_slice = description_text[:second_period]
-            else:
-                description_slice = description_text
+            description_slice = (
+                description_text[:second_period]
+                if second_period != -1
+                else description_text
+            )
         else:
             description_slice = ""
 
+        countries = ", ".join(
+            country.get("country", "")
+            for country in item.get("countries") or []
+            if isinstance(country, dict)
+        )
+        genres = ", ".join(
+            genre.get("genre", "")
+            for genre in item.get("genres") or []
+            if isinstance(genre, dict)
+        )
         description = (
-            f'<img style="float: left; padding-right: 15px" src="{image_url_for_client(item["posterUrlPreview"])}">'
-            f'{item["year"]}<br>'
-            f'{", ".join(country["country"] for country in item["countries"])}<br>'
-            f'Жанры: {", ".join(genre["genre"] for genre in item["genres"])}<br>'
-            f'Оценка Кинопоиск: {item["rating"]}<br>'
+            f'<img style="float: left; padding-right: 15px" src="{image_url_for_client(item.get("posterUrlPreview") or "")}">'
+            f"{year}<br>"
+            f"{countries}<br>"
+            f"Жанры: {genres}<br>"
+            f"Оценка Кинопоиск: {item.get('rating') or ''}<br>"
             f"{description_slice}"
         )
         search_data["channels"].append(
             create_channel_item(
-                title=item["nameRu"] if item.get("nameRu") else item["nameEn"],
+                title=item_title,
                 icon=url_for("resources", res="film.png", _external=True),
                 description=description,
-                playlist_url=f"{request.host_url}process_item?id={item['filmId']}",  # No title in URL
+                playlist_url=f"{request.host_url}process_item?id={film_id}",
                 menu=[
                     {
                         "title": "В избранное",
-                        "playlist_url": f"{request.host_url}add_to_fav?url={request.host_url}process_item?id={item['filmId']}",
+                        "playlist_url": f"{request.host_url}add_to_fav?url={request.host_url}process_item?id={film_id}",
                     }
                 ],
             )
