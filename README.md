@@ -17,6 +17,16 @@ Flask-бэкенд для Forkplayer: поиск через Kinopoisk API, по�
 
 ---
 
+## Русская озвучка локальных видео (Silero/MMS)
+
+Если рядом с локальным видео лежит субтитр (`<имя>.srt` / `<имя>.ru.srt`), в его меню на ForkPlayer появляется пункт **«Озвучить субтитры (silero)»**. Портал запускает воркер `tts_dub.py` отдельным процессом (**TTS_PYTHON** — интерпретатор с torch, в venv портала его может не быть): синтез русской дорожки по таймингам SRT (Silero v5_ru или MMS-TTS-rus, atempo-подгонка под окна реплик) + mux в копию видео (`ffmpeg -c copy`). Когда готово, в списке локальных видео появляется строка «<файл> — с озвучкой (silero)». Флаги в `config.py`: `ENABLE_TTS_DUB`, `TTS_PYTHON`, `TTS_BACKEND` (`silero`|`mms`), `TTS_VOICE` (silero: `aidar/baya/kseniya/eugene/xenia`), `DUB_WORK_DIR` (по умолчанию `dub_output/`, в git не коммитится).
+
+Ударения Silero правит файл `stress_overrides.txt` (формат `слово=разметка`, `+` перед ударной гласной; акцентёр такие слова не переразмечает). MMS ударения текстом не правит в принципе — его токенизатор выбрасывает `+`.
+
+Ограничения MVP: только локальные видео с соседним `.srt`; один голос на весь фильм; озвучка стримов (Rezka и пр.) не делается — для неё нужен mux в поток/HLS-rendition, это следующий шаг.
+
+---
+
 ## API Endpoints
 
 - `/` — главная FXML-страница.
@@ -33,6 +43,9 @@ Flask-бэкенд для Forkplayer: поиск через Kinopoisk API, по�
 - `/mark_watched/` — отметить просмотренное.
 - `/local_videos/` — список локальных файлов.
 - `/serve_local_video` — раздача локального файла.
+- `/dub_local` — старт/проверка озвучки локального видео по соседнему `.srt` (notify в FXML).
+- `/dub_status` — JSON-статус джоба озвучки (`synth`/`mux`/`done`/`error`, прогресс по репликам).
+- `/serve_dubbed_video`, `/serve_dub_audio` — раздача готового видео с озвучкой / аудиодорожки.
 - `/stream_proxy` — проксирование HTTP-потоков (если `ENABLE_HTTP_PROXY_STREAMS=True`).
 - `/image_proxy` — конвертация WebP-обложек в JPEG на лету.
 - `/res/<res>` — статика (иконки из `res/`).
@@ -46,6 +59,8 @@ Flask-бэкенд для Forkplayer: поиск через Kinopoisk API, по�
 - `server.py` — Flask-приложение, все эндпоинты, состояние, кэш.
 - `VideoBalancersApi.py` — поиск Kinopoisk + выбор провайдеров.
 - `videobalancers/` — парсеры провайдеров (`HdRezkaApi.py`, `RutrackerApi.py`, `FilmachRutube.py`, `VkVideoApi.py`).
+- `tts_dub.py` — воркер русской озвучки (Silero/MMS): SRT → таймлайн → m4a → mux; запускается процессом на `TTS_PYTHON`, статус в `dub_output/<job>/job.json`.
+- `stress_overrides.txt` — словарь правок ударений для Silero (`слово=слово+ударение`).
 - `utils.py` — `load_json/save_json`, `auth_required`, чистка URL, скан локальных видео.
 - `templates/` — FXML-шаблоны (`main_page.json`, `search_result_page.json`).
 - `res/` — иконки.

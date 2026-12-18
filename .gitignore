@@ -115,6 +115,7 @@ rezka_cookies
 !decoded.json
 !db.json.example
 hls_output/
+dub_output/
 
 # Logs
 *.log

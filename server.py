@@ -635,20 +635,48 @@ def local_videos():
         # Кодируем путь для безопасной передачи в URL
         encoded_path = base64.b64encode(video["path"].encode()).decode()
 
+        menu = [
+            {
+                "title": "Добавить в избранное",
+                "playlist_url": f"{request.host_url}add_local_to_fav?path={encoded_path}&title={base64.b64encode(video['title'].encode()).decode()}",
+            }
+        ]
+        dubbed_job_id = None
+        if _dub_enabled():
+            srt_path = _find_sibling_srt(video["path"])
+            if srt_path:
+                backend, voice = _dub_backend_voice()
+                menu.append(
+                    {
+                        "title": f"Озвучить субтитры ({backend})",
+                        "playlist_url": f"{request.host_url}dub_local?path={encoded_path}",
+                    }
+                )
+                cand_id = _dub_job_id(video["path"], srt_path, backend, voice)
+                job = _read_dub_job(cand_id)
+                if job and job.get("status") == "done" and _dubbed_video_file(cand_id):
+                    dubbed_job_id = cand_id
+
         response_template["channels"].append(
             create_channel_item(
                 title=video["title"],
                 icon=url_for("resources", res="film.png", _external=True),
                 description=f"Путь: {video['relative_path']}",
                 stream_url=f"{request.host_url}serve_local_video?path={encoded_path}",
-                menu=[
-                    {
-                        "title": "Добавить в избранное",
-                        "playlist_url": f"{request.host_url}add_local_to_fav?path={encoded_path}&title={base64.b64encode(video['title'].encode()).decode()}",
-                    }
-                ],
+                menu=menu,
             )
         )
+
+        if dubbed_job_id:
+            backend, _voice = _dub_backend_voice()
+            response_template["channels"].append(
+                create_channel_item(
+                    title=f"{video['title']} — с озвучкой ({backend})",
+                    icon=url_for("resources", res="film.png", _external=True),
+                    description=f"Русская озвучка по субтитрам: {video['relative_path']}",
+                    stream_url=f"{request.host_url}serve_dubbed_video?job={dubbed_job_id}",
+                )
+            )
 
     return jsonify(response_template)
 
@@ -730,6 +758,170 @@ def serve_local_video():
 
         traceback.print_exc()
         return "Internal server error", 500
+
+
+# --- Русская озвучка субтитров (Silero/MMS; воркер см. tts_dub.py) ---
+# Синтез идёт отдельным процессом на интерпретаторе TTS_PYTHON (с torch):
+# в venv портала torch может отсутствовать (Python 3.14), воркер — как htorrent.
+
+def _dub_enabled():
+    return bool(getattr(config, "ENABLE_TTS_DUB", False))
+
+
+def _dub_backend_voice():
+    backend = getattr(config, "TTS_BACKEND", "silero")
+    voice = getattr(config, "TTS_VOICE", "") or ("xenia" if backend == "silero" else "")
+    return backend, voice
+
+
+def _dub_work_dir():
+    return Path(getattr(config, "DUB_WORK_DIR", "dub_output"))
+
+
+def _allowed_local_path(file_path):
+    return any(
+        file_path.startswith(os.path.expanduser(d)) for d in config.LOCAL_VIDEO_DIRS
+    )
+
+
+def _find_sibling_srt(video_path):
+    p = Path(video_path)
+    for suffix in (".ru.srt", ".srt", ".russian.srt"):
+        cand = p.with_name(p.stem + suffix)
+        if cand.exists():
+            return str(cand)
+    for cand in sorted(p.parent.glob(p.stem + ".*.srt")):
+        return str(cand)
+    return None
+
+
+def _dub_job_id(video_path, srt_path, backend, voice):
+    st_v = Path(video_path).stat()
+    st_s = Path(srt_path).stat()
+    key = (f"{video_path}|{srt_path}|{st_v.st_size}|{int(st_v.st_mtime)}"
+           f"|{st_s.st_size}|{int(st_s.st_mtime)}|{backend}|{voice}")
+    return hashlib.sha1(key.encode()).hexdigest()[:16]
+
+
+def _read_dub_job(job_id):
+    f = _dub_work_dir() / job_id / "job.json"
+    if not f.exists():
+        return None
+    try:
+        return json.loads(f.read_text(encoding="utf-8"))
+    except Exception:
+        return None
+
+
+def _dubbed_video_file(job_id):
+    d = _dub_work_dir() / job_id
+    if not d.is_dir():
+        return None
+    for f in sorted(d.glob("*_dub_*")):
+        if f.suffix.lower() in (".mp4", ".mkv", ".m4v", ".mov"):
+            return f
+    return None
+
+
+def _start_dub_job(video_path, srt_path):
+    """Идемпотентный запуск: job_id детерминирован, готовый/живой джоб не перезапускается."""
+    backend, voice = _dub_backend_voice()
+    job_id = _dub_job_id(video_path, srt_path, backend, voice)
+    job_dir = _dub_work_dir() / job_id
+    job_dir.mkdir(parents=True, exist_ok=True)
+
+    job = _read_dub_job(job_id)
+    if job:
+        if job.get("status") == "done":
+            return job_id, "ready", job
+        fresh = time.time() - job.get("updated_at", 0) < 6 * 3600
+        if job.get("status") in ("synth", "mux", "queued") and fresh:
+            return job_id, "running", job
+
+    queued = {"status": "queued", "stage": "queued", "updated_at": time.time(),
+              "backend": backend, "voice": voice,
+              "srt": str(srt_path), "video": str(video_path)}
+    (job_dir / "job.json").write_text(
+        json.dumps(queued, ensure_ascii=False, indent=2), encoding="utf-8")
+
+    tts_python = getattr(config, "TTS_PYTHON", "") or sys.executable
+    root = Path(__file__).parent
+    cmd = [tts_python, str(root / "tts_dub.py"),
+           "--srt", str(srt_path), "--job-dir", str(job_dir),
+           "--video", str(video_path), "--backend", backend, "--voice", voice,
+           "--stress-file", str(root / "stress_overrides.txt")]
+    log = open(job_dir / "worker.log", "ab")
+    subprocess.Popen(cmd, stdout=log, stderr=subprocess.STDOUT,
+                     start_new_session=True, cwd=str(root))
+    return job_id, "started", queued
+
+
+@app.route("/dub_local", strict_slashes=False)
+@auth_required
+def dub_local():
+    """Меню локального видео: стартовать/проверить озвучку по соседнему .srt."""
+    try:
+        file_path = base64.b64decode(
+            request.args.get("path", "").replace(" ", "+")).decode()
+    except Exception:
+        return jsonify({"notify": "Некорректный путь", "cmd": "back();"}), 400
+    if not _allowed_local_path(file_path) or not os.path.exists(file_path):
+        return jsonify({"notify": "Файл не найден", "cmd": "back();"}), 404
+    if not _dub_enabled():
+        return jsonify({"notify": "Озвучка выключена в config.py (ENABLE_TTS_DUB)",
+                        "cmd": "back();"})
+    srt_path = _find_sibling_srt(file_path)
+    if not srt_path:
+        return jsonify({"notify": "Рядом с видео нет субтитров (.srt)",
+                        "cmd": "back();"})
+
+    backend, _voice = _dub_backend_voice()
+    _job_id, state, job = _start_dub_job(file_path, srt_path)
+    if state == "ready":
+        msg = "Озвучка уже готова — версия с озвучкой в списке локальных видео"
+    elif state == "running":
+        done, total = job.get("done_cues", 0), job.get("total_cues", 0)
+        progress = f": реплик {done}/{total}" if total else ""
+        msg = f"Озвучка ({backend}) уже генерируется{progress}"
+    else:
+        msg = (f"Запущена озвучка ({backend}) по субтитрам. "
+               "Когда будет готова — в списке появится версия с озвучкой")
+    return jsonify({"notify": msg, "cmd": "back();"})
+
+
+@app.route("/dub_status", strict_slashes=False)
+@auth_required
+def dub_status():
+    job_id = request.args.get("job", "")
+    job = _read_dub_job(job_id) if re.fullmatch(r"[a-f0-9]{16}", job_id or "") else None
+    if not job:
+        return jsonify({"error": "job not found"}), 404
+    return jsonify(job)
+
+
+@app.route("/serve_dubbed_video", strict_slashes=False)
+def serve_dubbed_video():
+    """Видео с русской озвучкой (mux из воркера). Без auth — как serve_local_video,
+    поток тянет плеер приставки."""
+    job_id = request.args.get("job", "")
+    f = _dubbed_video_file(job_id) if re.fullmatch(r"[a-f0-9]{16}", job_id or "") else None
+    if not f:
+        return "Dubbed video not ready", 404
+    mime_type, _ = mimetypes.guess_type(str(f))
+    return send_file(str(f), mimetype=mime_type or "video/mp4",
+                     as_attachment=False, conditional=True)
+
+
+@app.route("/serve_dub_audio", strict_slashes=False)
+def serve_dub_audio():
+    job_id = request.args.get("job", "")
+    if not re.fullmatch(r"[a-f0-9]{16}", job_id or ""):
+        return "Bad job id", 400
+    f = _dub_work_dir() / job_id / "audio.m4a"
+    if not f.exists():
+        return "Dub audio not ready", 404
+    return send_file(str(f), mimetype="audio/mp4",
+                     as_attachment=False, conditional=True)
 
 
 @app.route("/tracker/process_item", strict_slashes=False)

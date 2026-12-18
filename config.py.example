@@ -39,3 +39,14 @@ ENABLE_VKVIDEO = False
 HTORRENT_RADDR = "http://htorrent:1337/"
 HTORRENT_USERNAME = "admin"
 HTORRENT_PASSWORD = "changeme"
+
+# Русская озвучка субтитров локальных видео (tts_dub.py, Silero/MMS).
+# Синтез — внешним процессом на интерпретаторе TTS_PYTHON (ему нужен torch):
+# в venv портала torch обычно нет (Python 3.14), укажите venv с torch,
+# например: TTS_PYTHON = "/path/to/tts-env/bin/python" с пакетами
+# torch (CPU) transformers soundfile scipy omegaconf numpy.
+ENABLE_TTS_DUB = False
+TTS_PYTHON = ""
+TTS_BACKEND = "silero"   # silero | mms
+TTS_VOICE = "xenia"      # silero: aidar/baya/kseniya/eugene/xenia; mms: игнорируется
+DUB_WORK_DIR = "dub_output"
