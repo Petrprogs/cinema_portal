@@ -338,9 +338,15 @@ def _mirror_score(info, uri_line):
     return score
 
 
-def filter_master_playlist(master_text, height=None):
-    """Оставить варианты выбранной высоты (height=None — все) и схлопнуть
-    зеркальные дубли одного варианта в один (предпочтительно не-failover)."""
+def filter_master_playlist(master_text, height=None, audio="default"):
+    """Оставить варианты выбранной высоты (height=None — все), схлопнуть
+    зеркальные дубли одного варианта в один (предпочтительно не-failover)
+    и урезать аудио-рендишены: audio='default' — только DEFAULT-рендишен
+    каждой группы, audio='<NAME>' — только этот, audio='all' — все.
+
+    Зачем резать рендишены: ffmpeg/mpv при открытии и каждом seek пробируют
+    КАЖДУЮ аудиодорожку группы (тянут первые сегменты всех дубляжей), из-за
+    чего перемотка на Filmach.tv занимала 5-40 секунд."""
     try:
         target_height = int(height) if height not in (None, "") else None
     except (TypeError, ValueError):
@@ -393,4 +399,27 @@ def filter_master_playlist(master_text, height=None):
                     continue
             pruned.append(kept)
         result = pruned
+
+    # Урезать аудио-рендишены внутри оставшихся групп (см. docstring).
+    mode = str(audio or "default").lower()
+    if mode != "all":
+        groups = {}
+        for pos, kept in enumerate(result):
+            if kept.startswith("#EXT-X-MEDIA:"):
+                attrs = _parse_hls_attributes(kept.split(":", 1)[1])
+                if (attrs.get("TYPE") or "").upper() == "AUDIO" and attrs.get("GROUP-ID"):
+                    groups.setdefault(attrs["GROUP-ID"], []).append((pos, attrs))
+        drop = set()
+        for renditions in groups.values():
+            pick = None
+            if mode != "default":
+                pick = next((pos for pos, at in renditions
+                             if (at.get("NAME") or "").lower() == mode), None)
+            if pick is None:
+                pick = next((pos for pos, at in renditions
+                             if (at.get("DEFAULT") or "").upper() == "YES"),
+                            renditions[0][0])
+            drop.update(pos for pos, _at in renditions if pos != pick)
+        if drop:
+            result = [line for pos, line in enumerate(result) if pos not in drop]
     return "\n".join(result) + "\n"

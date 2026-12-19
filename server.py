@@ -1834,8 +1834,12 @@ def filmachtv_stream():
         return jsonify({"notify": "Некорректная ссылка на поток", "cmd": "back();"}), 400
     height = request.args.get("height")
     # Фильтр нужен всегда: без высоты он только схлопывает зеркальные дубли
-    # (failover-варианты на x-bc у нас недоступны и плеер выбирает именно их).
-    hls_filter = lambda text: FilmachTvApi.filter_master_playlist(text, height)
+    # (failover-варианты на x-bc у нас недоступны и плеер выбирает именно их)
+    # и урезает аудиорендишены до DEFAULT (иначе плеер пробирует все
+    # дорожки группы на каждом seek; ?audio=all — вернуть все, ?audio=rus2 —
+    # конкретную дорожку по NAME).
+    audio = request.args.get("audio") or "default"
+    hls_filter = lambda text: FilmachTvApi.filter_master_playlist(text, height, audio)
     return _proxy_fetch(master_url, hls_filter=hls_filter)
 
 
