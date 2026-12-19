@@ -1821,9 +1821,9 @@ def filmachtv_stream():
     if not master_url or not master_url.startswith(("http://", "https://")):
         return jsonify({"notify": "Некорректная ссылка на поток", "cmd": "back();"}), 400
     height = request.args.get("height")
-    hls_filter = None
-    if height:
-        hls_filter = lambda text: FilmachTvApi.filter_master_playlist(text, height)
+    # Фильтр нужен всегда: без высоты он только схлопывает зеркальные дубли
+    # (failover-варианты на x-bc у нас недоступны и плеер выбирает именно их).
+    hls_filter = lambda text: FilmachTvApi.filter_master_playlist(text, height)
     return _proxy_fetch(master_url, hls_filter=hls_filter)
 
 
@@ -2198,7 +2198,11 @@ def handle_filmachtv(kp_id, season=None, episode=None, player=None, audio=None):
             print(f"filmachtv variants error: {e}")
 
     if variants:
-        add_stream(f"{title} — Авто", maybe_proxy_stream_url(hls_url))
+        # «Авто» — тоже через filmachtv/stream: портал схлопнет зеркальные
+        # failover-варианты и проксирует сегменты (сырой мастер плеер может
+        # увести на мертвое с нашего хоста failover-зеркало).
+        add_stream(f"{title} — Авто",
+                   f"{request.host_url}filmachtv/stream?url={quote_plus(hls_url)}")
         for variant in variants:
             add_stream(
                 f"{title} — {variant['height']}p",

@@ -302,6 +302,9 @@ def _variant_info(tag_line):
         "width": width,
         "height": height,
         "bandwidth": bandwidth,
+        "resolution": resolution,
+        "codecs": attributes.get("CODECS") or "",
+        "audio_group": attributes.get("AUDIO") or "",
     }
 
 
@@ -321,25 +324,73 @@ def parse_master_variants(master_text):
     return sorted(variants.values(), key=lambda item: item["height"], reverse=True)
 
 
-def filter_master_playlist(master_text, height):
-    """Оставить в master-плейлисте только варианты выбранной высоты."""
+def _mirror_score(info, uri_line):
+    """Чем выше, тем предпочтительнее зеркало варианта. Failover-зеркала
+    (AUDIO="failover-..." / хост x-bc) у CDN часто мертвы с нашего хоста —
+    плеер без дедупа выбирает именно их, и поток падает по таймауту."""
+    score = 0
+    if str(info.get("audio_group") or "").lower().startswith("failover"):
+        score -= 10
+    host = uri_line.strip().split("?", 1)[0]
+    host = host.split("/")[2] if "://" in host else host
+    if "x-bc" in host:
+        score -= 5
+    return score
+
+
+def filter_master_playlist(master_text, height=None):
+    """Оставить варианты выбранной высоты (height=None — все) и схлопнуть
+    зеркальные дубли одного варианта в один (предпочтительно не-failover)."""
     try:
-        target_height = int(height)
+        target_height = int(height) if height not in (None, "") else None
     except (TypeError, ValueError):
-        return master_text
+        target_height = None
 
     lines = master_text.splitlines()
     result = []
+    chosen = {}  # (resolution, bandwidth, codecs) -> (pos in result, score)
     index = 0
     while index < len(lines):
         line = lines[index]
         if line.startswith("#EXT-X-STREAM-INF:"):
+            if index + 1 >= len(lines):
+                break
             info = _variant_info(line)
-            if info["height"] == target_height and index + 1 < len(lines):
-                result.append(line)
-                result.append(lines[index + 1])
+            if target_height is None or info["height"] == target_height:
+                uri_line = lines[index + 1]
+                key = (info["resolution"], info["bandwidth"], info["codecs"])
+                score = _mirror_score(info, uri_line)
+                if key in chosen:
+                    pos, prev_score = chosen[key]
+                    if score > prev_score:
+                        result[pos] = line
+                        result[pos + 1] = uri_line
+                        chosen[key] = (pos, score)
+                else:
+                    chosen[key] = (len(result), score)
+                    result.append(line)
+                    result.append(uri_line)
             index += 2
             continue
         result.append(line)
         index += 1
+
+    # Выбросить EXT-X-MEDIA аудио-группы, на которые больше никто не ссылается
+    # (осиротевшие failover-группы).
+    referenced = set()
+    for kept in result:
+        if kept.startswith("#EXT-X-STREAM-INF:"):
+            group = _variant_info(kept).get("audio_group")
+            if group:
+                referenced.add(group)
+    if referenced:
+        pruned = []
+        for kept in result:
+            if kept.startswith("#EXT-X-MEDIA:"):
+                attrs = _parse_hls_attributes(kept.split(":", 1)[1])
+                if (attrs.get("TYPE") or "").upper() == "AUDIO" and \
+                        attrs.get("GROUP-ID") and attrs["GROUP-ID"] not in referenced:
+                    continue
+            pruned.append(kept)
+        result = pruned
     return "\n".join(result) + "\n"
