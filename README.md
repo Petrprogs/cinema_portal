@@ -27,6 +27,14 @@ Flask-бэкенд для Forkplayer: поиск через Kinopoisk API, по�
 
 ---
 
+## Версия без мата для локальных видео (Whisper-цензор)
+
+В меню локального видео пункт **«Версия без мата»**: воркер `censor.py` отдельным процессом (**CENSOR_PYTHON**, иначе **TTS_PYTHON**) достаёт русскую аудиодорожку, транскрибирует её Whisper'ом с таймингами по словам (faster-whisper, иначе transformers) и глушит только слова из словаря мата (`profanity.txt` поверх встроенных корней в `censor.py`) — остальное аудио не трогается, видео копируется без перекодировки (`ffmpeg -c:v copy`, аудио — AAC с мьютами). Когда готово, в списке появляется строка «<файл> — без мата». Субтитры не нужны: в них мат часто уже запикан, а дорожка — источник правды (SRT используется лишь как fallback, если Whisper недоступен). Флаги в `config.py`: `ENABLE_CENSOR`, `CENSOR_MODEL` (`small` по умолчанию, `large-v3-turbo` точнее распознаёт русский мат), `CENSOR_BACKEND`, `CENSOR_LANGUAGE`, `CENSOR_PAD_SEC`, `CENSOR_WORK_DIR` (по умолчанию `censor_output/`, в git не коммитится; рядом `words.json`/`hits.json` — вся транскрипция и найденный мат на проверку). Первый запуск долго качает модель Whisper.
+
+Ограничения MVP: только локальные файлы (стримы Rezka и пр. не цензурятся — для них нужен транскод-прокси); выбрается одна аудиодорожка (предпочтительно русская); точность зависит от модели Whisper — тихий мат под музыку small-модель может пропустить.
+
+---
+
 ## API Endpoints
 
 - `/` — главная FXML-страница.
@@ -46,6 +54,9 @@ Flask-бэкенд для Forkplayer: поиск через Kinopoisk API, по�
 - `/dub_local` — старт/проверка озвучки локального видео по соседнему `.srt` (notify в FXML).
 - `/dub_status` — JSON-статус джоба озвучки (`synth`/`mux`/`done`/`error`, прогресс по репликам).
 - `/serve_dubbed_video`, `/serve_dub_audio` — раздача готового видео с озвучкой / аудиодорожки.
+- `/censor_local` — старт/проверка версии без мата локального видео (Whisper по аудиодорожке).
+- `/censor_status` — JSON-статус джоба цензора (`transcribe`/`mux`/`done`/`error`, счётчики слов/мьютов).
+- `/serve_censored_video` — раздача видео без мата.
 - `/stream_proxy` — проксирование HTTP-потоков (если `ENABLE_HTTP_PROXY_STREAMS=True`).
 - `/image_proxy` — конвертация WebP-обложек в JPEG на лету.
 - `/res/<res>` — статика (иконки из `res/`).
@@ -60,6 +71,8 @@ Flask-бэкенд для Forkplayer: поиск через Kinopoisk API, по�
 - `VideoBalancersApi.py` — поиск Kinopoisk + выбор провайдеров.
 - `videobalancers/` — парсеры провайдеров (`HdRezkaApi.py`, `RutrackerApi.py`, `FilmachRutube.py`, `VkVideoApi.py`).
 - `tts_dub.py` — воркер русской озвучки (Silero/MMS): SRT → таймлайн → m4a → mux; запускается процессом на `TTS_PYTHON`, статус в `dub_output/<job>/job.json`.
+- `censor.py` — воркер «без мата»: аудиодорожка → Whisper (word-timestamps) → мьюты матных слов → `*_clean.*`; запускается на `CENSOR_PYTHON`/`TTS_PYTHON`, статус в `censor_output/<job>/job.json`.
+- `profanity.txt` — дополнительные слова цензора (regex токена на строку).
 - `stress_overrides.txt` — словарь правок ударений для Silero (`слово=слово+ударение`).
 - `utils.py` — `load_json/save_json`, `auth_required`, чистка URL, скан локальных видео.
 - `templates/` — FXML-шаблоны (`main_page.json`, `search_result_page.json`).

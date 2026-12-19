@@ -657,6 +657,19 @@ def local_videos():
                 if job and job.get("status") == "done" and _dubbed_video_file(cand_id):
                     dubbed_job_id = cand_id
 
+        censored_job_id = None
+        if _censor_enabled():
+            menu.append(
+                {
+                    "title": "Версия без мата",
+                    "playlist_url": f"{request.host_url}censor_local?path={encoded_path}",
+                }
+            )
+            cand_id = _censor_job_id(video["path"])
+            cjob = _read_censor_job(cand_id)
+            if cjob and cjob.get("status") == "done" and _censored_video_file(cand_id):
+                censored_job_id = cand_id
+
         response_template["channels"].append(
             create_channel_item(
                 title=video["title"],
@@ -675,6 +688,16 @@ def local_videos():
                     icon=url_for("resources", res="film.png", _external=True),
                     description=f"Русская озвучка по субтитрам: {video['relative_path']}",
                     stream_url=f"{request.host_url}serve_dubbed_video?job={dubbed_job_id}",
+                )
+            )
+
+        if censored_job_id:
+            response_template["channels"].append(
+                create_channel_item(
+                    title=f"{video['title']} — без мата",
+                    icon=url_for("resources", res="film.png", _external=True),
+                    description=f"Нецензурная лексика заглушена: {video['relative_path']}",
+                    stream_url=f"{request.host_url}serve_censored_video?job={censored_job_id}",
                 )
             )
 
@@ -779,9 +802,18 @@ def _dub_work_dir():
 
 
 def _allowed_local_path(file_path):
-    return any(
-        file_path.startswith(os.path.expanduser(d)) for d in config.LOCAL_VIDEO_DIRS
-    )
+    try:
+        resolved = Path(file_path).resolve()
+    except Exception:
+        return False
+    for d in config.LOCAL_VIDEO_DIRS:
+        try:
+            base = Path(os.path.expanduser(d)).resolve()
+        except Exception:
+            continue
+        if resolved == base or resolved.is_relative_to(base):
+            return True
+    return False
 
 
 def _find_sibling_srt(video_path):
@@ -921,6 +953,148 @@ def serve_dub_audio():
     if not f.exists():
         return "Dub audio not ready", 404
     return send_file(str(f), mimetype="audio/mp4",
+                     as_attachment=False, conditional=True)
+
+
+# --- Версия без мата (Whisper-цензор аудиодорожки; воркер см. censor.py) ---
+# Транскрипция идёт внешним процессом (CENSOR_PYTHON, по умолчанию TTS_PYTHON):
+# сабам доверять нельзя (мат там часто запикан), поэтому тайминги берутся
+# из самой дорожки по словам Whisper'а, глушится только матное слово.
+
+def _censor_enabled():
+    return bool(getattr(config, "ENABLE_CENSOR", False))
+
+
+def _censor_python():
+    return (getattr(config, "CENSOR_PYTHON", "") or getattr(config, "TTS_PYTHON", "")
+            or sys.executable)
+
+
+def _censor_work_dir():
+    return Path(getattr(config, "CENSOR_WORK_DIR", "censor_output"))
+
+
+def _profanity_digest():
+    f = Path(__file__).parent / "profanity.txt"
+    return hashlib.sha1(f.read_bytes()).hexdigest()[:8] if f.exists() else "builtin"
+
+
+def _censor_job_id(video_path):
+    st = Path(video_path).stat()
+    key = (f"{video_path}|{st.st_size}|{int(st.st_mtime)}"
+           f"|{getattr(config, 'CENSOR_MODEL', 'small')}"
+           f"|{getattr(config, 'CENSOR_LANGUAGE', '')}"
+           f"|{getattr(config, 'CENSOR_PAD_SEC', 0.15)}|{_profanity_digest()}")
+    return hashlib.sha1(key.encode()).hexdigest()[:16]
+
+
+def _read_censor_job(job_id):
+    f = _censor_work_dir() / job_id / "job.json"
+    if not f.exists():
+        return None
+    try:
+        return json.loads(f.read_text(encoding="utf-8"))
+    except Exception:
+        return None
+
+
+def _censored_video_file(job_id):
+    d = _censor_work_dir() / job_id
+    if not d.is_dir():
+        return None
+    for f in sorted(d.glob("*_clean.*")):
+        if f.suffix.lower() in (".mp4", ".mkv", ".m4v", ".mov"):
+            return f
+    return None
+
+
+def _start_censor_job(video_path):
+    """Идемпотентно, как _start_dub_job: job_id детерминирован, живой джоб не перезапускается."""
+    job_id = _censor_job_id(video_path)
+    job_dir = _censor_work_dir() / job_id
+    job_dir.mkdir(parents=True, exist_ok=True)
+
+    job = _read_censor_job(job_id)
+    if job:
+        if job.get("status") == "done":
+            return job_id, "ready", job
+        fresh = time.time() - job.get("updated_at", 0) < 6 * 3600
+        if job.get("status") in ("transcribe", "mux", "queued") and fresh:
+            return job_id, "running", job
+
+    queued = {"status": "queued", "stage": "queued", "updated_at": time.time(),
+              "model": getattr(config, "CENSOR_MODEL", "small"),
+              "video": str(video_path)}
+    (job_dir / "job.json").write_text(
+        json.dumps(queued, ensure_ascii=False, indent=2), encoding="utf-8")
+
+    root = Path(__file__).parent
+    cmd = [_censor_python(), str(root / "censor.py"),
+           "--video", str(video_path), "--job-dir", str(job_dir),
+           "--model", str(getattr(config, "CENSOR_MODEL", "small")),
+           "--backend", str(getattr(config, "CENSOR_BACKEND", "auto")),
+           "--pad", str(getattr(config, "CENSOR_PAD_SEC", 0.15)),
+           "--profanity-file", str(root / "profanity.txt")]
+    if getattr(config, "CENSOR_LANGUAGE", ""):
+        cmd += ["--language", str(config.CENSOR_LANGUAGE)]
+    srt_path = _find_sibling_srt(video_path)  # только fallback, если Whisper недоступен
+    if srt_path:
+        cmd += ["--srt", srt_path]
+    log = open(job_dir / "worker.log", "ab")
+    subprocess.Popen(cmd, stdout=log, stderr=subprocess.STDOUT,
+                     start_new_session=True, cwd=str(root))
+    return job_id, "started", queued
+
+
+@app.route("/censor_local", strict_slashes=False)
+@auth_required
+def censor_local():
+    """Меню локального видео: стартовать/проверить версию без мата."""
+    try:
+        file_path = base64.b64decode(
+            request.args.get("path", "").replace(" ", "+")).decode()
+    except Exception:
+        return jsonify({"notify": "Некорректный путь", "cmd": "back();"}), 400
+    if not _allowed_local_path(file_path) or not os.path.exists(file_path):
+        return jsonify({"notify": "Файл не найден", "cmd": "back();"}), 404
+    if not _censor_enabled():
+        return jsonify({"notify": "Цензор выключен в config.py (ENABLE_CENSOR)",
+                        "cmd": "back();"})
+
+    _job_id, state, job = _start_censor_job(file_path)
+    if state == "ready":
+        msg = (f"Версия без мата уже готова (мьютов: {job.get('mutes', 0)}) — "
+               "строка «без мата» в списке локальных видео")
+    elif state == "running":
+        done, total = job.get("done_sec"), job.get("total_sec")
+        progress = f": распознано {int(done)}/{int(total)} сек" if done and total else ""
+        msg = f"Цензор уже работает (этап {job.get('stage')}){progress}"
+    else:
+        msg = ("Запущена обработка без мата: Whisper слушает дорожку "
+               "(первый раз долго — качает модель). Когда будет готова — "
+               "в списке появится версия без мата")
+    return jsonify({"notify": msg, "cmd": "back();"})
+
+
+@app.route("/censor_status", strict_slashes=False)
+@auth_required
+def censor_status():
+    job_id = request.args.get("job", "")
+    job = _read_censor_job(job_id) if re.fullmatch(r"[a-f0-9]{16}", job_id or "") else None
+    if not job:
+        return jsonify({"error": "job not found"}), 404
+    return jsonify(job)
+
+
+@app.route("/serve_censored_video", strict_slashes=False)
+def serve_censored_video():
+    """Видео без мата (mux из воркера цензора). Без auth — как serve_dubbed_video."""
+    job_id = request.args.get("job", "")
+    f = _censored_video_file(job_id) if re.fullmatch(r"[a-f0-9]{16}", job_id or "") else None
+    if not f:
+        return "Censored video not ready", 404
+    mime_type, _ = mimetypes.guess_type(str(f))
+    return send_file(str(f), mimetype=mime_type or "video/mp4",
                      as_attachment=False, conditional=True)
 
 

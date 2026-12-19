@@ -8,6 +8,7 @@ __pycache__/
 .idea/
 hls_output/
 dub_output/
+censor_output/
 *.log
 app_state.json
 db.json

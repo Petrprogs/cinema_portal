@@ -116,6 +116,7 @@ rezka_cookies
 !db.json.example
 hls_output/
 dub_output/
+censor_output/
 
 # Logs
 *.log

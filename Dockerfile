@@ -28,7 +28,7 @@ RUN pip install --no-cache-dir -r requirements.txt \
         || sleep 10; done \
     && test -f /root/.cache/camoufox/addons/UBO/manifest.json
 
-COPY server.py utils.py VideoBalancersApi.py tts_dub.py stress_overrides.txt config.py.example db.json.example ./
+COPY server.py utils.py VideoBalancersApi.py tts_dub.py stress_overrides.txt censor.py profanity.txt config.py.example db.json.example ./
 COPY videobalancers/ ./videobalancers/
 COPY templates/ ./templates/
 COPY res/ ./res/

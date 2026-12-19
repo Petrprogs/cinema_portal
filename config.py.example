@@ -50,3 +50,14 @@ TTS_PYTHON = ""
 TTS_BACKEND = "silero"   # silero | mms
 TTS_VOICE = "xenia"      # silero: aidar/baya/kseniya/eugene/xenia; mms: игнорируется
 DUB_WORK_DIR = "dub_output"
+
+# Версия без мата для локальных видео (censor.py): Whisper транскрибирует
+# аудиодорожку с таймингами по словам, воркер глушит только матную лексику
+# (словарь profanity.txt + встроенные корни в censor.py), видео — copy.
+# Синтез/распознавание — внешним процессом: CENSOR_PYTHON, иначе TTS_PYTHON.
+ENABLE_CENSOR = False
+CENSOR_MODEL = "small"        # tiny|base|small|medium|large-v3-turbo; transformers: openai/whisper-<model>
+CENSOR_BACKEND = "auto"       # auto | faster-whisper | transformers
+CENSOR_LANGUAGE = ""          # "" = автоопределение; "ru" — принудительно русский
+CENSOR_PAD_SEC = 0.15         # запас мьюта вокруг слова, сек
+CENSOR_WORK_DIR = "censor_output"
