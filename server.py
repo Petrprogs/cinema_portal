@@ -12,7 +12,7 @@ import sys
 import threading
 import time
 from functools import lru_cache
-from urllib.parse import quote_plus, unquote_plus, urljoin
+from urllib.parse import quote_plus, unquote_plus, urljoin, urlparse
 
 import curl_cffi
 import requests
@@ -1641,6 +1641,20 @@ def _proxy_error(message):
     return response
 
 
+def _stream_proxy_url(abs_url):
+    """URL сегмента/плейлиста через /stream_proxy с хвостовым расширением."""
+    proxied = f"{request.host_url}stream_proxy?url={quote_plus(abs_url)}"
+    # ffmpeg с allowed_segment_extensions отбраковывает сегменты, у URL которых
+    # нет whitelisted-расширения: у /stream_proxy путь без расширения, а .ts
+    # цели закодирован внутри query. Дублируем расширение хвостовым параметром
+    # (серверу он не нужен, плеер последний суффикс видит последним).
+    base_name = urlparse(abs_url).path.rsplit("/", 1)[-1]
+    ext = base_name.rsplit(".", 1)[-1].lower() if "." in base_name else ""
+    if ext and ext.isalnum() and len(ext) <= 5:
+        proxied += f"&seg_ext=.{ext}"
+    return proxied
+
+
 def _proxy_fetch(target_url, hls_filter=None):
     range_header = request.headers.get("Range")
     headers = {
@@ -1733,7 +1747,7 @@ def _proxy_fetch(target_url, hls_filter=None):
             raw_uri = match.group(1).strip()
             abs_uri = urljoin(target_url, raw_uri)
             if abs_uri.startswith(("http://", "https://")):
-                abs_uri = f"{request.host_url}stream_proxy?url={quote_plus(abs_uri)}"
+                abs_uri = _stream_proxy_url(abs_uri)
             return f'URI="{abs_uri}"'
 
         for line in text.splitlines(True):
@@ -1741,9 +1755,7 @@ def _proxy_fetch(target_url, hls_filter=None):
             if stripped and not stripped.startswith("#"):
                 abs_url = urljoin(target_url, stripped)
                 if abs_url.startswith(("http://", "https://")):
-                    abs_url = (
-                        f"{request.host_url}stream_proxy?url={quote_plus(abs_url)}"
-                    )
+                    abs_url = _stream_proxy_url(abs_url)
                 result_lines.append(abs_url + ("\n" if line.endswith("\n") else ""))
             else:
                 # Помимо отдельных сегментов, в HLS бывают ссылки внутри
