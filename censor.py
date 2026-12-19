@@ -38,9 +38,9 @@ from pathlib import Path
 DEFAULT_PATTERNS = [
     # RU
     r"(?:на|по)?хуй\w*",                # хуй, хуйня, нахуй, похуй
-    r"хуя\w*",                          # хуячить, хуярить
+    r"(?:за|на|рас|о)?хуя\w*",          # хуячить, захуярить
     r"охуе\w*|ахуе\w*",                 # охуеть/охуел, ахуеть
-    r"пизд\w*",                         # пизда, пиздец, пиздюк...
+    r"(?:с|ис|на|за|по|от|вы|рас)?пизд\w*",  # спиздить, распиздяй...
     r"(?:на|за|по|об|рас|от|при|съ|пере)?еб\w*",  # ебать, наеб..., заебал, еблан
     r"бля\w*",                          # блядь, бляха, блядство
     r"сука|суки|суку|сукой|сукин\w*|суч\w*",      # сука..., сучка, сучонок
@@ -63,8 +63,16 @@ DEFAULT_PATTERNS = [
 _WORD_RE = re.compile(r"[A-Za-zА-Яа-яЁё]+")
 
 
+_DEVOICE = str.maketrans("бвгджз", "пфктшс")
+
+
 def normalize_token(word):
-    return word.strip().lower().replace("ё", "е")
+    """lower-case, ё->е и оглушение звонких согласных (б->п, д->т, з->с...):
+    Whisper в шуме/под музыку часто пишет мат оглушённым — напр. «спиздили»
+    как «спистили» (05:08 в «Большом куше», дубляж Гоблина). Паттерны
+    прогоняются через то же оглушение в compile_patterns, так что матч
+    с обеих сторон симметричен."""
+    return word.strip().lower().replace("ё", "е").translate(_DEVOICE)
 
 
 def compile_patterns(extra_file=None):
@@ -77,7 +85,7 @@ def compile_patterns(extra_file=None):
                 line = line.strip()
                 if line and not line.startswith("#"):
                     pats.append(line)
-    return [re.compile(p) for p in pats]
+    return [re.compile(p.translate(_DEVOICE)) for p in pats]
 
 
 def is_profane(token, compiled):
